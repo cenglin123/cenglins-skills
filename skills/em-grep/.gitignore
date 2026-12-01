@@ -1,0 +1,6 @@
+vendor/
+wheels/
+em-grep-dist.zip
+__pycache__/
+.pytest_cache/
+*.pyc

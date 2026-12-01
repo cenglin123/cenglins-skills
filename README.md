@@ -112,6 +112,7 @@ python scripts/update-readme.py --check
 |---|---|
 | [`bilibili-comment-extractor`](skills/bilibili-comment-extractor/SKILL.md) | B 站视频评论批量抓取 |
 | [`crlf-guard`](skills/crlf-guard/SKILL.md) | CRLF Guard |
+| [`em-grep`](skills/em-grep/SKILL.md) | em-grep |
 | [`foxmail-grep`](skills/foxmail-grep/SKILL.md) | foxmail-grep |
 | [`powershell-guard`](skills/powershell-guard/SKILL.md) | PowerShell Guard |
 | [`push-to-server`](skills/push-to-server/SKILL.md) | Push To Server |
