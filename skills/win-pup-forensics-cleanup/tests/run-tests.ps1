@@ -21,6 +21,18 @@ Test-Case 'all-scripts-parse' {
         Assert (-not ([IO.File]::ReadAllText($file.FullName) -match '[^\x00-\x7F]')) 'Scripts must be ASCII'
     }
 }
+Test-Case 'snapshot-and-diff-python-scripts' {
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    Assert ($null -ne $python) 'Python 3 is required for the snapshot/diff regression tests'
+    $savedPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = & $python.Source (Join-Path $PSScriptRoot 'snapshot-diff-tests.py') 2>&1
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $savedPreference }
+    Write-Host ($output -join "`n")
+    Assert ($code -eq 0) ('snapshot/diff tests failed: ' + ($output -join '; '))
+}
 Test-Case 'dangerous-root-and-ancestor-rejected' {
     foreach ($path in @(($env:SystemDrive+'\'),$env:USERPROFILE,$env:APPDATA,$env:ProgramFiles,$env:SystemRoot,(Join-Path $env:SystemRoot 'Temp'))) {
         Reject { Assert-SafeTarget $path @(($env:SystemDrive+'\')) }
@@ -130,6 +142,7 @@ Test-Case 'native-acquisition-nonzero-exit-is-recorded-without-exception' {
     Assert ($sections[1].status -eq 'PASS') 'Successful native exit misreported'
 }
 . (Join-Path $PSScriptRoot 'shell-collection-tests.ps1')
+. (Join-Path $PSScriptRoot 'shell-hijack-tests.ps1')
 . (Join-Path $PSScriptRoot 'bounded-probe-tests.ps1')
 . (Join-Path $PSScriptRoot 'collector-upgrade-tests.ps1')
 

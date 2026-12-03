@@ -34,6 +34,8 @@
 
 打开目标用户身份下的 64 位管理员 PowerShell，在该窗口直接执行以避免 Start-Process 的空格/正则引号丢失。下面路径均是占位示例。
 
+处置前先取状态快照（`scripts/snapshot-pup-state.py`），外部工具清理后再取一次，用 `scripts/diff-pup-snapshots.py` 生成前后对照；快照与差异文件放案件目录，和证据一起归档。
+
 第一轮用 `reviewContext.phase=baseline`、`manualChecks` 全部 SKIP（phase 同为 baseline）。基线因手工证据未填而返回 2 属正常：
 
 ~~~powershell

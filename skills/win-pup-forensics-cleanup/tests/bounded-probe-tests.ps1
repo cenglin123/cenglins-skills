@@ -83,6 +83,34 @@ Test-Case 'missing-probe-source-is-error' {
     $result=Invoke-BoundedProbe -Mode footprint -Source (Join-Path $run 'missing-probe-source') -OutputDir $probeOutput
     Assert ($result.dataState -eq 'ERROR') 'Unavailable source treated as empty directory'
 }
+Test-Case 'shell-worker-reads-registry-without-provider-and-stays-bounded' {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $result=Invoke-BoundedProbe -Mode shell -Source registry -OutputDir $probeOutput -Seconds 60 -MaxEntries 500
+    Assert ($result.dataState -ne 'ERROR') ($result|ConvertTo-Json -Depth 6)
+    Assert ($clock.Elapsed.TotalSeconds -lt 90) 'Shell worker overran its deadline'
+    $rows=@($result.records)
+    Assert ($rows.Count -gt 0) 'Real run produced no shell persistence rows'
+    foreach($row in $rows){ Assert ($null -ne $row.PSObject.Properties['text'] -and [string]$row.text) 'Row is not textual evidence' }
+    Assert ((@($rows|ForEach-Object {[string]$_.text}) -join "`n") -match 'SHELLCMD |SHELEX |BHO ') 'Unexpected row shapes'
+}
+Test-Case 'coverage-limit-marks-section-partial-not-pass' {
+    $tokens=$null;$errors=$null
+    $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $source 'scripts/collect-forensics.ps1'),[ref]$tokens,[ref]$errors)
+    foreach($name in @('W','Save')){
+        $node=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+    $OutDir=Join-Path $run 'truncated-section';[void](New-Item -ItemType Directory $OutDir)
+    $sections=New-Object 'System.Collections.Generic.List[object]'
+    $script:EvidenceBuf=New-Object 'System.Collections.Generic.List[string]'
+    $script:AcquisitionErrors=New-Object 'System.Collections.Generic.List[string]';$Error.Clear()
+    $script:SectionTruncated=$true
+    W 'SHELLCMD HKLM:\SOFTWARE\Classes\*\shell\vendor\command = "C:\Vendor\act.exe"'
+    Save 'truncated.txt'
+    $script:SectionTruncated=$false
+    Assert ($sections[0].status -eq 'PARTIAL' -and $sections[0].dataState -eq 'PARTIAL') 'Coverage limit reported as a complete section'
+    Assert ($sections[0].dataRows -eq 1) 'Rows lost when the section was cut short'
+}
 Test-Case 'parent-timeout-terminates-only-owned-worker' {
     $tools=Join-Path $run 'timeout-tools';[void](New-Item -ItemType Directory $tools)
     Copy-Item -LiteralPath (Join-Path $source 'scripts/bounded-probes.ps1') -Destination $tools
@@ -91,4 +119,5 @@ Test-Case 'parent-timeout-terminates-only-owned-worker' {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $result=Invoke-BoundedProbe -Mode footprint -Source $run -OutputDir $probeOutput -Seconds 1
     Assert ($result.dataState -eq 'PARTIAL' -and 'worker-timeout' -in $result.limits -and $clock.Elapsed.TotalSeconds -lt 8) 'Blocked worker escaped deadline'
+    Assert (@($result.errors).Count -eq 0) ('Killed worker reported a synthetic acquisition error: ' + (@($result.errors) -join '; '))
 }

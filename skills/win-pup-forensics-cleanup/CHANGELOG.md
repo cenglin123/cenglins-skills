@@ -1,4 +1,40 @@
-# 更新日志
+## 2026-12-03 · 1.0.11（远程取证、快照差异与检测名单联动）
+
+- 来源：2026-12-01 两台终端案卷（一台 Windows 7 仅 SMB + 远程注册表 + SCM，一台 Windows 10 需先解除远程 UAC 过滤）与 2026-12-01 的 RAG 检测名单运维记录。
+- 新增 `references/remote-forensics.md`：SMB 管理共享、远程注册表（`HKLM` 与 `HKU\<SID>`）、SCM 命名管道（445 上的 `\pipe\svcctl`）的通道、前提与覆盖矩阵；明确进程/内存/事件日志增量不可覆盖；记录“未建立已认证 IPC$ 会话”与“认证后被拒（远程 UAC 为候选原因之一）”的区分判据；通道建立归 `win-remote`，本技能只写取什么与怎么判定。
+- 新增 `scripts/snapshot-pup-state.py`：只读状态快照（Python 3 + `winreg`，本机或 `--host` 远程），覆盖卸载项、服务/驱动、svchost 组（命名值）、自启动与 `StartupApproved`、Winlogon/AppInit/IFEO、IE 主页/SearchScopes（机器级在 Main 同级）、BHO/右键/叠加、计划任务、目录逐文件清单（每目录 `ok`/`missing`/`unreadable`/`unreachable`）、顶层目录、`PendingFileRenameOperations`、hosts、进程；输出 JSON + Markdown，按面记录 `ok`/`partial`/`unavailable`。远程全部注册面被拒时向 stderr 与 `meta.errors` 追加 IPC$ 会话提示；摘要表对 `partial`/`unavailable` 面不写 0；任务空 `<Settings/>` 显式判空，`enabled=null` 按默认启用处理。
+- 新增 `scripts/diff-pup-snapshots.py`：前后快照差异（删除项、同一对象值变化含任务命令/参数、进程消失、文件数与释放空间、IE 主页变化、新增待重启项、hosts 变化），输出 Markdown + JSON；`--targets` 声明目标后可标出“意外变化”（新增项、越界删除、未声明主页值）。任一侧某面覆盖不是 `ok` 时，该面条目标为“不可判定”，不计入删除/新增计数；只有远程快照的进程面两侧都 `unavailable` 按设计性不可比处理，其余面双侧 `unavailable` 仍记缺口；目录/顶层目录按每个目录判定，不可读/不可达不算删除，`ok` → `missing` 仍算删除。JSON 只保留两侧 meta，不重复嵌入完整快照。第三方工具（HiBit/Geek 等）清理可用同一流程审计。
+- 快照/差异判定修正：目录与顶层目录记录 `ok`/`missing`/`unreadable`/`unreachable` 四态，按每个目录判定，不可读/不可达/未采集/采集被截断/旧快照覆盖未知不计删除与释放空间，`ok` → `missing` 仍按真实删除；两侧 `unavailable` 只有远程快照的进程面可豁免缺口；svchost 改读命名值，机器级 SearchScopes 改读 `Internet Explorer\SearchScopes`，BHO 默认值用空字符串名读取；摘要对不可读目录显示“不可读”和 `-`，不写 0。
+- `SKILL.md` 新增「清理前后快照与差异」「检测名单联动」两节；卸载器一节补充“无可用静默参数”的判据与清单式回退顺序；清残留补充注册表键名前导空格、`*` 键与 `winreg` 访问掩码；`PendingFileRenameOperations` 与 `-ScheduleLockedFiles` 对齐为单一说法（保留既有条目、`\??\` 前缀、空目标、目录登记、重启后双重复核）。
+- 新增 `references/detection-list.md`：`dir`/`program`/`publisher`/`bridge`/`homepage` 与案件证据的映射、`marker` 的数量与路径约束、子串误伤（`so.com` → `//so.com` + `.so.com`）、`homepage` 两步部署、不得用“恢复内置名单”回退、无证据条目撤销、`expected_version` 并发保护。
+- `references/pitfalls.md` 新增「注册表键名与访问掩码」「卸载器无静默参数」两节，并细化重启后删除规则；`references/plan-format.md` 在处置流程中加入快照与差异步骤；`references/case-history.md` 增补 2026-12-01 两台终端的远程取证与第三方工具审计案例。
+- 新增 `tests/snapshot-diff-tests.py`（离线夹具：快照目录/截断、差异各节、意外新增、覆盖缺口），在 `tests/run-tests.ps1` 登记；`tests/run-tests.ps1` 全量回归通过。
+- 发布：ZIP 内容通道；服务端版本号按上传递增，本版发布为 1.0.11。本版以 1.0.10 为基线叠加，保留外壳/COM 寄生与 07 段受限工作进程的既有改动。
+
+## 2026-12-03 · 1.0.10（07 段外壳/COM 枚举改为受限工作进程）
+
+- 来源：同日 `<host>`（Windows 10）案卷——`collect-forensics.ps1` 在 07 段停留超过 3 分钟被人工终止。本机同版本对照实测：旧实现 **483 秒 / 342 行**，新实现 **约 1 秒 / 342 行**（去重前 673 行），同一台机器、同一只读范围。
+- 原因：07 段用 PowerShell 注册表提供程序逐键 `Test-Path`/`Get-Item`。命中的键只要 2–20 ms，**未命中**的键在 `Classes`/`CLSID` 这类万级子键的父键下要逐个子键扫描，单次 0.74–1.11 s；`Classes\WOW6432Node\<文件类型类>` 物理不存在（API 侧同样为 False），所以 32 位视图的 shellex/shell 挂载点每次必然 miss 并各付约 0.9 s；CLSID 解析把该倍数乘进每个引用（224 个条目、126 个 CLSID）。不是死锁，是秒级变分钟级的累积。
+- 改动：07 段移入 `bounded-worker.ps1` 的 `shell` 模式，父进程用 `-ShellProbeSeconds`（5–900，默认 120）硬超时；改用 `RegistryKey::OpenBaseKey` + `RegistryView` 读句柄，挂载点按 32/64 视图各枚举一次（此前 32 位挂载点恒 miss）；行数受 `MaxEntries` 约束，每 100 行提交检查点，被终止时保留最后一个完整检查点并把该段记 PARTIAL。`Invoke-BoundedProbe` 增加 `-Pattern` 传递候选正则。`-ShellProbeSeconds` 放在参数表末尾，避免既有位置参数错绑。
+- 去重与视图：`Classes` 的共享分支会从两个视图各读到一次，完全相同的行只留一行；比较用 `Ordinal`，仅大小写不同也保留。服务器确实按视图分别注册时两行都保留。BHO 的未解析行补 `view=<32|64>`，不再丢掉来源视图。
+- 证据格式变化（下游按行首解析的脚本需同步）：来源路径由 `Microsoft.PowerShell.Core\Registry::HKEY_...` 改为 `HKCU:\...`/`HKLM:\...`；`[scope/view]` 仍是注册所在 hive 与视图，路径是逻辑路径（32 位注册在 32 位视图中，不在 `WOW6432Node` 子路径下）；`SHELEX`/`SHELLCMD`/`BHO`、`CLSID=`、`<<< CANDIDATE`、`UNRESOLVED (requires review)` 不变。
+- 错误与状态：工作进程的读错转录进该段并使其记 ERROR；预算截断（`entry-limit`/`time-limit`）只记 PARTIAL。工作进程被超时终止且没来得及写结果时算 PARTIAL（沉默是超时的结果，不是采集错误），没超时却没有结果才算 ERROR。解析过程中用完预算的引用不再被写成 `UNRESOLVED`。COM 服务器值保持原文（`DoNotExpandEnvironmentNames`，`%VAR%` 本身是证据），菜单命令仍用展开后的文本。
+- 退出码：修正 `Complete-Collection` 把 DONE 写入返回值泄漏进输出的缺陷（1.0.9 起成功也返回 1）；现在成功 0、采集错误 1、纯预算截断 2。DONE 写失败时把 `collection-status.json` 改写回 `complete=false`，不再出现「状态说已收尾、退出码说失败」。
+- 文档：`references/pitfalls.md` 补「即使只解析被引用的 CLSID 也不要用提供程序循环」（规范态，实测数字在本条 CHANGELOG）；`SKILL.md` 07 行补视图与去重契约；`references/performance-forensics.md` 补 `-ShellProbeSeconds`、检查点语义、续采规则与 `complete` 含义。
+- 回归：本机全量冒烟（`-SkipHashes -SkipSruDatabase`）07 段 673 行去重后 342 行、约 1 秒，其余段状态正常；`tests/shell-collection-tests.ps1` 扩到 15 例纯夹具（替换 worker 的 `Open-ShellStore` 接缝，含双视图去重、视图差异保留、类别 GUID 键名优先、未解析 BHO 保留来源视图、条目上限、时间预算、不可读类别、退出码契约），`tests/bounded-probe-tests.ps1` 增加 07 段真实只读运行与「覆盖限制即 PARTIAL」各一例；Windows PowerShell 5.1 全量 **115 例通过**（新增去重按 `Ordinal` 精确比较、解析中途用完预算不报 `UNRESOLVED`、DONE 写失败回写状态三例断言）。
+- 发布：ZIP 内容通道，服务端按上传递增版本号。
+
+## 2026-12-02 · 1.0.9（外壳/COM 寄生：无独立进程型 PUP）
+
+- 来源：2026-12-02 案卷（`<host>`，Windows 7 SP1）。进程表与卸载项都干净，实际是文件关联劫持（`FileExts` 的 `UserChoice` → 自定义 ProgID → 用户目录下的启动器）+ 外壳扩展 DLL 加载在 `explorer` 内；另有服务/任务/托盘三件套负责弹窗。取证入口与判据见 `references/shell-hijack.md`。
+- 新增 `scripts/probe-shell-hijack.ps1`：纯 ASCII、PowerShell 2.0 兼容、只读、单文本输出。五个面 `user-choice`（按处理程序归并）、`ext-class-default`（扩展名类默认值）、`shell-extension`（按 CLSID+DLL 归并，列挂载点）、`host-modules`、`orphan-task-actions`；`progid-open-command` 由 `-IncludeProgIdSweep` 显式开启。签名主体作为分诊信息（四个面共享预算，超出标 `sign=skipped`）；`rundll32/mshta/wscript` 等中转命令会继续检查其参数里的路径；`C:\Windows\Temp` 不按特权位置排除；`ContextMenuHandlers\{GUID}` 这类以 CLSID 作键名、默认值留空的注册形态不再漏掉；任务目录/文件不可读记 `# ITEM ERROR` 并计入 `# SECTIONS WITH ERRORS`，行预算命中时仍保留 `# TRUNCATED` 与 `# END`。
+- `SKILL.md`：任务路由增加「进程表干净但双击异常/不定时弹窗」分支；§1 与「仅 WinRM / PowerShell 2.0」补探针入口；文件入口与落位表同步。
+- `references/shell-hijack.md`（新增）：三个装载层、用户可写位置的判定、探针参数与输出读法、注册与磁盘不一致的读法、宿主不止 explorer、处置与复核要点、局限。
+- `references/pitfalls.md` 增加「外壳与 COM 寄生」四条：不得以进程表干净结案；注册引用与磁盘文件对不上时的读法；受保护键写入被拒时停止试写并转人工；重启 explorer 只释放 explorer 的句柄。
+- `references/known-threats.md` 增加「双击异常」证据来源与「关联劫持 / 外壳扩展寄生」对象类别。
+- 回归：`tests/shell-hijack-tests.ps1`（26 例纯夹具，覆盖 LOLBin 中转、Windows\Temp、GUID 作键名、图标覆盖、按处理程序归并、命令行保留与不同命令计数（含大小写）、截断收尾、签名主体完整性、宿主进程查询与模块读取失败、任务文件不可读、仅对间接宿主扫描参数且绑定到各自动作、引号/双写引号/变量参数、XML 解析（id、注释、命名空间）、子目录任务与部分枚举失败、DTD 拒绝与作用域限定（文档根 Task/Actions/Exec、嵌套同名元素不采）、短名根与同名 Tasks 子目录下的相对路径、关联行 cmd 尾字段与含竖线命令、以及一次真实运行确认收尾接线）注册进 `tests/run-tests.ps1`；Windows PowerShell 5.1 下全量 101 例通过。本机冷启动输出含两个关联面、外壳扩展（含图标覆盖）、宿主模块与孤儿任务四段，健康机上的候选经签名与归并后可人工分诊。
+- 打包范围包含 `feedback/`（下游回馈约定目录）；1.0.8 因打包时漏掉该目录导致三份历史反馈被移除，1.0.9 补回。
+- 发布：ZIP 内容通道，服务端按上传递增版本号。
 
 ## 2026-11-26 · 1.0.7（证据来源补强）
 

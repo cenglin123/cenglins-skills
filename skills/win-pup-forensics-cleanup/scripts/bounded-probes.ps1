@@ -1,11 +1,13 @@
 # Isolated read-only probes. Parent can terminate only its own timed-out worker.
 function Invoke-BoundedProbe {
     param([string]$Mode,[string]$Source,[string]$OutputDir,[int]$Seconds=15,[int]$MaxEntries=20000,
-        [int]$Depth=0,[int]$MaxRecords=2000,[long]$MaxTextBytes=1048576,[int]$MaxHashFiles=50,[long]$MaxHashBytes=536870912)
+        [int]$Depth=0,[int]$MaxRecords=2000,[long]$MaxTextBytes=1048576,[int]$MaxHashFiles=50,[long]$MaxHashBytes=536870912,
+        [string]$Pattern='(?!)')
     $directory=Join-Path $OutputDir 'probes';[void](New-Item -ItemType Directory -Path $directory -Force)
     $tag=[guid]::NewGuid().ToString('N');$config=Join-Path $directory ($tag+'.job.json');$resultPath=Join-Path $directory ($tag+'.result.json')
     $job=[pscustomobject]@{mode=$Mode;source=$Source;resultPath=$resultPath;seconds=$Seconds;maxEntries=$MaxEntries;
-        depth=$Depth;maxRecords=$MaxRecords;maxTextBytes=$MaxTextBytes;maxHashFiles=$MaxHashFiles;maxHashBytes=$MaxHashBytes}
+        depth=$Depth;maxRecords=$MaxRecords;maxTextBytes=$MaxTextBytes;maxHashFiles=$MaxHashFiles;maxHashBytes=$MaxHashBytes;
+        pattern=$Pattern}
     [IO.File]::WriteAllText($config,($job|ConvertTo-Json),[Text.Encoding]::UTF8)
     $worker=Join-Path $PSScriptRoot 'bounded-worker.ps1'
     $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($worker+"`n"+$config)))
@@ -21,10 +23,15 @@ function Invoke-BoundedProbe {
         if(-not $process.HasExited){try{$process.Kill()}catch{if(-not $process.HasExited){throw}}}
         [void]$process.WaitForExit(1000)
     }
-    if([IO.File]::Exists($resultPath)){$result=[IO.File]::ReadAllText($resultPath,[Text.Encoding]::UTF8)|ConvertFrom-Json}
+    $resultMissing=-not [IO.File]::Exists($resultPath)
+    if(-not $resultMissing){$result=[IO.File]::ReadAllText($resultPath,[Text.Encoding]::UTF8)|ConvertFrom-Json}
     else{$result=[pscustomobject]@{mode=$Mode;source=$Source;dataState='ERROR';complete=$false;elapsedSeconds=0;depth=$Depth;
         limits=@();errors=@('Worker did not produce a result');stats=$null;records=@();observedAt=[DateTimeOffset]::UtcNow.ToString('o')}}
-    if($timedOut){$result.dataState='PARTIAL';$result.complete=$false;$result.limits=@($result.limits)+@('worker-timeout')}
+    if($timedOut){
+        $result.dataState='PARTIAL';$result.complete=$false;$result.limits=@($result.limits)+@('worker-timeout')
+        # A killed worker had no chance to write: its silence is the timeout, not an acquisition error.
+        if($resultMissing){$result.errors=@()}
+    }
     elseif($process.ExitCode -ne 0){$result.dataState='ERROR';$result.complete=$false;$result.errors=@($result.errors)+@("Worker exit $($process.ExitCode)")}
     $process.Dispose()
     $result|Add-Member NoteProperty parentElapsedSeconds $parentClock.Elapsed.TotalSeconds

@@ -33,7 +33,8 @@ param(
   [ValidateCount(0,20)][string[]]$ToolLogPaths=@((Join-Path $env:SystemRoot 'Logs\DISM\dism.log'),(Join-Path $env:SystemRoot 'Logs\CBS\CBS.log')),
   [ValidateCount(0,20)][string[]]$CandidateConfigFiles=@(),
   [switch]$CollectTimelineBuckets,
-  [switch]$Resume
+  [switch]$Resume,
+  [ValidateRange(5,900)][int]$ShellProbeSeconds=120
 )
 . (Join-Path $PSScriptRoot 'bounded-probes.ps1')
 $ErrorActionPreference = 'SilentlyContinue'
@@ -86,6 +87,7 @@ function Get-CollectorParameters {
     pupPattern=[string](Get-ConfigValue 'PupPattern' '')
     dnsPattern=[string](Get-ConfigValue 'DnsPattern' '')
     probeSeconds=[int](Get-ConfigValue 'ProbeSeconds' 0)
+    shellProbeSeconds=[int](Get-ConfigValue 'ShellProbeSeconds' 0)
     maxEntries=[int](Get-ConfigValue 'MaxEntries' 0)
     maxRecords=[int](Get-ConfigValue 'MaxRecords' 0)
     maxHashFiles=[int](Get-ConfigValue 'MaxHashFiles' 0)
@@ -226,7 +228,13 @@ function Complete-Collection {
     partial=@($sections|Where-Object status -eq 'PARTIAL').Count
     skipped=@($sections|Where-Object status -eq 'SKIP').Count
     resumed=[bool]$script:ResumeActive}
-  Write-TextAtomic (Join-Path $OutDir 'collection-done.json') ($done|ConvertTo-Json)
+  $doneWritten=Write-TextAtomic (Join-Path $OutDir 'collection-done.json') ($done|ConvertTo-Json)
+  if(-not $doneWritten){
+    [Console]::Error.WriteLine('Cannot write the DONE marker; collection is incomplete')
+    # The status file already says complete; rewrite it so the artifact matches the exit code.
+    [void](Write-CollectionState $false)
+    return 1
+  }
   return 0
 }
 function Get-ResumePlan([string]$Path){
@@ -704,78 +712,34 @@ foreach($b in $bases){
 Save '06-autostart.txt'
 }
 
-# ---- 7. Shell extensions / BHO / COM (careful: use -LiteralPath for '*' key) -
-function Get-ClsidServers([string]$Clsid, [string]$View = '') {
-  $roots=@(
-    @{path='HKCU:\SOFTWARE\Classes\CLSID';scope='user';view='64'},
-    @{path='HKLM:\SOFTWARE\Classes\CLSID';scope='machine';view='64'},
-    @{path='HKCU:\SOFTWARE\Classes\WOW6432Node\CLSID';scope='user';view='32'},
-    @{path='HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID';scope='machine';view='32'})
-  foreach($root in $roots){
-    if($View -and $root.view -ne $View){continue}
-    foreach($type in 'InprocServer32','LocalServer32'){
-      $key="$($root.path)\$Clsid\$type"
-      if(Test-Path -LiteralPath $key){
-        $server=(Get-Item -LiteralPath $key).GetValue('', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        if($server){[pscustomobject]@{clsid=$Clsid;key=$key;server=[string]$server;scope=$root.scope;view=$root.view}}
-      }
-    }
-  }
-}
-function Write-ComReference([string]$Kind,[string]$Source,[string]$Clsid,[string]$View=''){
-  $servers=@(Get-ClsidServers $Clsid $View)
-  if(-not $servers.Count){ W "$Kind $Source CLSID=$Clsid -> UNRESOLVED (requires review)" }
-  foreach($server in $servers){
-    $flag=if($server.server -match $PupPattern){' <<< CANDIDATE'}else{''}
-    W ("{0} {1} CLSID={2} -> [{3}/{4}] {5} = {6}{7}" -f $Kind,$Source,$Clsid,$server.scope,$server.view,$server.key,$server.server,$flag)
-  }
-}
-function Collect-ShellPersistence {
-  $classRoots=@('HKCU:\SOFTWARE\Classes','HKLM:\SOFTWARE\Classes',
-    'HKCU:\SOFTWARE\Classes\WOW6432Node','HKLM:\SOFTWARE\Classes\WOW6432Node')
-  foreach($root in $classRoots){
-    foreach($object in '*','AllFilesystemObjects','Directory','Directory\Background','Folder','Drive'){
-      $shellex="$root\$object\shellex"
-      if(Test-Path -LiteralPath $shellex){
-        foreach($category in @(Get-ChildItem -LiteralPath $shellex)){
-          # IconHandler can store its CLSID directly; named handlers use the default value.
-          $entries=@($category)+@(Get-ChildItem -LiteralPath $category.PSPath)
-          foreach($entry in $entries){
-            $default=[string](Get-Item -LiteralPath $entry.PSPath).GetValue('')
-            $clsid=if($entry.PSChildName -match '^\{[0-9a-fA-F-]{36}\}$'){$entry.PSChildName}else{$default.Trim()}
-            if($clsid -match '^\{[0-9a-fA-F-]{36}\}$'){ Write-ComReference 'SHELEX' $entry.PSPath $clsid }
-          }
-        }
-      }
-      $shell="$root\$object\shell"
-      if(Test-Path -LiteralPath $shell){
-        foreach($verb in @(Get-ChildItem -LiteralPath $shell)){
-          $command="$($verb.PSPath)\command"
-          if(Test-Path -LiteralPath $command){
-            $value=(Get-Item -LiteralPath $command).GetValue('')
-            $flag=if([string]$value -match $PupPattern){' <<< CANDIDATE'}else{''}
-            W ("SHELLCMD {0} = {1}{2}" -f $command,$value,$flag)
-          }
-        }
-      }
-    }
-  }
-  foreach($hive in 'HKCU','HKLM'){
-    foreach($view in '64','32'){
-      $base=if($view -eq '32' -and $hive -eq 'HKLM'){"${hive}:\SOFTWARE\WOW6432Node"}else{"${hive}:\SOFTWARE"}
-      $bho="$base\Microsoft\Windows\CurrentVersion\Explorer\Browser Helper Objects"
-      if(Test-Path -LiteralPath $bho){
-        foreach($entry in @(Get-ChildItem -LiteralPath $bho)){
-          if($entry.PSChildName -match '^\{[0-9a-fA-F-]{36}\}$'){Write-ComReference 'BHO' $entry.PSPath $entry.PSChildName $view}
-        }
-      }
-    }
-  }
-}
+# ---- 7. Shell extensions / BHO / COM (bounded worker; never the registry provider) --
+# Read through registry handles in a killable worker: an unmatched provider path under
+# Software\Classes costs a full subkey scan (seconds each) and a blocked key cannot be
+# interrupted. -ShellProbeSeconds bounds the section; committed rows survive a kill.
 if(-not (Test-Skip '07-shell-bho-com.txt')){
 W "# Shell extensions / BHO / COM hijack"
-Collect-ShellPersistence
-Save '07-shell-bho-com.txt'
+$shellProbe=Invoke-BoundedProbe -Mode 'shell' -Source 'registry' -OutputDir $OutDir -Seconds $ShellProbeSeconds -MaxEntries $MaxEntries -Pattern $PupPattern
+foreach($record in @($shellProbe.records)){
+  $text=if($record -and $record.PSObject.Properties['text']){[string]$record.text}else{''}
+  if($text){ W $text }
+}
+W ("# worker: {0}, {1:N1}s parent-elapsed, budget {2}s, limits: {3}" -f $shellProbe.dataState,$shellProbe.parentElapsedSeconds,$ShellProbeSeconds,(@($shellProbe.limits) -join ','))
+if($shellProbe.dataState -eq 'NO_MATCH'){ W '# no mounted shell extension, shell verb or 32/64-bit BHO resolved in this scope' }
+if($shellProbe.dataState -eq 'PARTIAL'){
+  # A killed or capped worker is a coverage limit, not a clean result: rows above are evidence.
+  $script:SectionTruncated=$true
+  W ('# COVERAGE LIMIT: shell enumeration stopped at the ' + [string]$ShellProbeSeconds + 's budget or the entry cap; rows above are what completed before the stop')
+}
+# Read failures are acquisition errors; a budget cut is only a coverage limit.
+$shellFailures=@($shellProbe.errors | Where-Object { $_ })
+if(-not $shellFailures.Count -and $shellProbe.dataState -eq 'ERROR'){
+  $shellFailures=@('shell worker reported an error without details')
+}
+foreach($failure in $shellFailures){ $script:AcquisitionErrors.Add([string]$failure) }
+$shellState='AUTO'
+if($shellProbe.dataState -eq 'ERROR' -or $shellFailures.Count){ $shellState='ERROR' }
+elseif($shellProbe.dataState -eq 'PARTIAL'){ $shellState='PARTIAL' }
+Save '07-shell-bho-com.txt' $true $shellState
 }
 
 # ---- 8. Injection / policies ------------------------------------------------
