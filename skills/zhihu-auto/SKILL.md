@@ -71,6 +71,7 @@ node <SKILL_DIR>/scripts/setup.mjs --check   # 只检查环境（非 0 = 有缺�
 
 | 用户要… | 读分手册 | 关键脚本/工具 |
 |---|---|---|
+| 读取**指定回答**（`/question/<qid>/answer/<aid>`） | [指定回答正文](#指定回答正文) | `scripts/extract.mjs` 传完整回答链接和 `--count 1` |
 | 抓取/下载某问题的高赞回答为 txt | [`references/extract-answers.md`](references/extract-answers.md) | `scripts/extract.mjs` |
 | 抓取**专栏文章**（`zhuanlan.zhihu.com/p/*`）正文 | [`references/extract-answers.md`](references/extract-answers.md)「专栏文章」节 | `scripts/extract-article.mjs`（`--images` 下载图片） |
 | 抓取**想法**（`www.zhihu.com/pin/*`） | [`references/extract-answers.md`](references/extract-answers.md)「想法」节 | `scripts/extract-pin.mjs` |
@@ -78,6 +79,16 @@ node <SKILL_DIR>/scripts/setup.mjs --check   # 只检查环境（非 0 = 有缺�
 | 抓某回答下的**热评 / 评论层** | [`references/debate-analysis.md`](references/debate-analysis.md)「评论层」节 | `fetch-comments.mjs` |
 | **修正 / 更新一篇已有知乎回答** | [`references/edit-answer.md`](references/edit-answer.md) | playwright MCP |
 | **发布 Markdown 为知乎专栏文章** | [`references/publish-column.md`](references/publish-column.md) | playwright MCP + `scripts/publish/*` |
+
+## 指定回答正文
+
+收到指定回答链接时，直接用原版 `extract.mjs`，保留完整的 `/answer/<aid>` 路径。不要截成问题链接，也不要另写 API 请求或浏览器脚本。多条链接逐条执行，分别保存。
+
+```powershell
+node "<SKILL_DIR>/scripts/extract.mjs" --url "https://www.zhihu.com/question/<qid>/answer/<aid>" --count 1 --output "<OUTPUT_FILE>"
+```
+
+`--count 1` 只限制条数。核对输出中【回答 #1】的 `(aid=...)` 与链接末尾的回答 ID 完全一致，并确认正文非空、无提取失败提示。若 ID 缺失或不符，不要把首条回答当作目标原文。遇到登录页或访问受限，按实际返回排查。
 
 ## 目录
 
