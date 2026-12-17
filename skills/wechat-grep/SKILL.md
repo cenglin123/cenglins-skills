@@ -5,8 +5,8 @@ description: >-
   图片、导出并转写语音为文字。触发：用户要求读取/搜索/导出/汇总/统计微信聊天数据、生成聊天
   年度报告、查某个会话或联系人的聊天、把聊天导出为 JSON/TXT/HTML/Excel、解析聊天中的截图
   图片、语音转文字/听录音内容。基于 weflow CLI（Rust，--json 友好）+ 自带密钥捕获脚本
-  （纯标准库，无需第三方工具）+ 自带 Zipformer 本地 ASR。Windows only；微信 4.1.15.x
-  和 4.2.0.53 实测通过。首次使用先运行 scripts/check-install.py --prepare，再继续原任务。
+  （纯标准库，无需第三方工具）+ 自带 Zipformer 本地 ASR。Windows only；微信 4.1.15.x、
+  4.2.0.53、4.2.1.56 实测通过。首次使用先运行 scripts/check-install.py --prepare，再继续原任务。
 ---
 
 # wechat-grep
