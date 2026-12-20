@@ -60,6 +60,18 @@
       "prompt": "这条视频用 Qwen 和 Whisper 做对照，不要自动换模型。",
       "expected_output": "分别使用 --engine qwen 和 --engine whisper，保留不同文件名。任一失败须明确报告。",
       "files": []
+    },
+    {
+      "id": 11,
+      "prompt": "把这段中文访谈转成区分说话人的字幕，原来的普通字幕留着。",
+      "expected_output": "使用 -l zh --diarize，保存 .speakers.srt。以 Nemotron 3 跟踪同一录音内的匿名说话人，结合 Qwen 字词对齐，复听换人与抢话，不覆盖普通字幕。",
+      "files": []
+    },
+    {
+      "id": 12,
+      "prompt": "批量给这几场圆桌加说话人标签，只能用 Qwen，分段失败要告诉我。",
+      "expected_output": "使用 batch_transcribe.py 加 -l zh --engine qwen --diarize。逐文件核对标签，分段失败返回非零，不回退 Whisper，不猜姓名或跨片合并编号。",
+      "files": []
     }
   ]
 }

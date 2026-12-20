@@ -7,6 +7,7 @@ import sysconfig
 from pathlib import Path
 
 import asr_runtime
+import speaker_labels
 
 ENV_VAR = "VIDEO_TO_SRT_VENV"
 DEFAULT_MODEL = "turbo"
@@ -337,6 +338,8 @@ def run_whisper(args, video, output, duration):
             if not output.is_file() or not output.stat().st_size:
                 raise RuntimeError("Whisper 未识别到语音，未生成字幕")
             return
+        if args.diarize and status == asr_runtime.BAD_ACTIVITY:
+            raise speaker_labels.ActivityError("说话人时间轴不可用")
         if attempt or device != "cuda":
             raise RuntimeError(f"Whisper 转写失败（退出码 {status}）")
         print("Whisper GPU 转写失败，回退 CPU int8", file=sys.stderr, flush=True)
@@ -401,6 +404,10 @@ def transcribe(args: argparse.Namespace) -> Path:
     from transcribe import format_timestamp
     setup_cuda_dll_paths()
     video, output = Path(args.video), Path(args.output)
+    activity = None
+    if args.diarize:
+        print("[video-to-srt] Whisper 按整条字幕标注主要说话人，条内不拆分", flush=True)
+        activity = speaker_labels.load_activity(output.with_suffix(".activity.npy"))
     duration, device = args.duration, args.device
     compute_type = args.compute_type or ("float16" if device == "cuda" else "int8")
     model_dir = Path(args.model_dir).expanduser().resolve()
@@ -434,6 +441,8 @@ def transcribe(args: argparse.Namespace) -> Path:
             end_ms = min(round(segment.end * 1000), round(duration * 1000))
             if not text or end_ms <= start_ms:
                 continue
+            if activity is not None:
+                text = speaker_labels.tag(activity, start_ms / 1000, end_ms / 1000) + text
             index += 1
             last_ms = end_ms
             handle.write(f"{index}\n{format_timestamp(start_ms / 1000)} --> "
@@ -447,4 +456,8 @@ def transcribe(args: argparse.Namespace) -> Path:
 
 
 if __name__ == "__main__":
-    transcribe(argparse.Namespace(**json.load(sys.stdin)))
+    try:
+        transcribe(argparse.Namespace(**json.load(sys.stdin)))
+    except speaker_labels.ActivityError as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(asr_runtime.BAD_ACTIVITY)

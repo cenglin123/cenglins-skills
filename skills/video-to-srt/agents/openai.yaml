@@ -1,13 +1,13 @@
 interface:
   display_name: "Video to SRT"
-  short_description: "中文使用 Qwen3-ASR 对齐 SRT 字幕，Whisper 备用，支持批量和校对"
-  default_prompt: "将视频转换为 SRT 字幕并按需校对"
+  short_description: "中文使用 Qwen3-ASR 对齐 SRT 字幕，Whisper 备用，支持批量和说话人标注"
+  default_prompt: "将视频转换为 SRT 字幕，按需区分说话人并校对"
 
 tools:
   - type: function
     function:
       name: transcribe_video_to_srt
-      description: "将本地媒体转写为 SRT，中文优先 Qwen3-ASR，Whisper 备用"
+      description: "将本地媒体转写为 SRT，中文优先 Qwen3-ASR，Whisper 备用，可标注说话人"
       parameters:
         type: object
         properties:
@@ -16,7 +16,7 @@ tools:
             description: "输入视频文件的本地路径（必需）"
           output:
             type: string
-            description: "输出 SRT 文件路径（可选，默认与视频同名）"
+            description: "输出 SRT 文件路径（可选，默认与视频同名，区分说话人时使用 .speakers.srt）"
           language:
             type: string
             description: "语言代码（如 zh/en/fr），未指定或传入 auto 时由模型自动检测（可选）"
@@ -30,6 +30,9 @@ tools:
           device:
             type: string
             description: "运行设备（可选，默认 auto 自动选择，可填 cuda/cpu）"
+          diarize:
+            type: boolean
+            description: "用本地 Nemotron 3 标注匿名说话人，默认 false"
           force:
             type: boolean
             description: "是否强制覆盖已存在的输出文件（可选，默认 false）"
@@ -55,6 +58,9 @@ invocation:
     - "--device=${device}"
     - "--model-dir=${model_dir}"
   conditional_args:
+    diarize:
+      when: true
+      args: ["--diarize"]
     force:
       when: true
       args: ["--force"]

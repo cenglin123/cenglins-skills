@@ -2,12 +2,13 @@
 name: video-to-srt
 description: >-
   还原 B 站/YouTube 等平台分享短链并下载视频，中文默认使用 Qwen3-ASR 转写并对齐 SRT 字幕
-  （Whisper 备用，支持批量、GPU/CPU 自动选择、环境自动发现），可做多模型交叉验证、本地多模型
+  （Whisper 备用），可用 Nemotron 3 在本地做说话人分离和访谈、圆桌的发言标注，支持批量、
+  GPU/CPU 自动选择、环境自动发现、多模型交叉验证、本地多模型
   集成校对、Agent 校对、高可信双语字幕，并按需导出纯文本。遇到视频转字幕、语音
   转录、B 站或 URL 视频下载、b23.tv/BV 链接还原、批量转写、字幕校对或修正、
   多模型交叉验证、双语字幕、SRT 转 TXT 等任务时使用；支持 Windows、macOS 和
   Linux，按实际硬件选择 CPU 或 CUDA，不强制依赖 Ollama。
-compatibility: Python 3.10+；ffmpeg/ffprobe；推荐 uv 与 Python 3.11；Qwen 使用独立环境；下载器等依赖见 requirements.txt；可选 ollama（本地多模型校对）、Node.js（YouTube 下载）、FunASR（交叉验证）。
+compatibility: Python 3.10+；ffmpeg/ffprobe；推荐 uv 与 Python 3.11；Qwen 和说话人分段各使用独立环境；下载器等依赖见 requirements.txt；可选 ollama（本地多模型校对）、Node.js（YouTube 下载）、FunASR（交叉验证）。
 ---
 
 # 视频转字幕工作流
@@ -20,8 +21,8 @@ compatibility: Python 3.10+；ffmpeg/ffprobe；推荐 uv 与 Python 3.11；Qwen 
 
 ### 转写环境
 
-- 中文长视频和中文为主的中英混说使用 `-l zh`。默认 `--engine auto` 在 NVIDIA CUDA 上优先运行 Qwen3-ASR-1.7B 和 Qwen3-ForcedAligner-0.6B。ffmpeg 流式解码为 16 kHz 单声道，通常在 36–45 秒内按低能量点切块，按显存分批，再依字词对齐结果、停顿和标点断句。对齐提供时间戳，不能标记说话人、分离重叠人声或确认真实姓名。
-- 首次运行优先用 uv 创建 Python 3.11 独立环境。没有 uv 时尝试当前 Python 的 venv 与 pip。环境、缓存和模型默认外置于 `~/.video-to-srt/`。Qwen 两份模型权重合计约 6.5 GB，另需 PyTorch 等依赖。首次下载需联网，预装后可设 `HF_HUB_OFFLINE=1` 跳过依赖安装及模型下载，也识别 true、on 和 yes。仅自动修复技能管理的环境，不修改用户提供的解释器。受管解释器无法启动或需用 pip 重建 Qwen 时，在同级 .broken-* 目录保留原环境。
+- 中文长视频和中文为主的中英混说使用 `-l zh`。默认 `--engine auto` 在 NVIDIA CUDA 上优先运行 Qwen3-ASR-1.7B 和 Qwen3-ForcedAligner-0.6B。ffmpeg 流式解码为 16 kHz 单声道，通常在 36–45 秒内按低能量点切块，按显存分批，再依字词对齐结果、停顿和标点断句。需要标明谁在说话时加 `--diarize`，由单独的说话人模型给字词分配匿名编号。
+- 首次运行优先用 uv 创建 Python 3.11 独立环境。没有 uv 时尝试当前 Python 的 venv 与 pip。环境、缓存和模型默认外置于 `~/.video-to-srt/`。Qwen 两份模型权重合计约 6.5 GB，另需 PyTorch 等依赖。首次下载需联网，预装后可设 `HF_HUB_OFFLINE=1` 跳过依赖安装及模型下载，也识别 true、on 和 yes。仅自动修复技能管理的环境，不修改用户提供的解释器。受管解释器无法启动或需用 pip 重建 Qwen 或说话人环境时，在同级 .broken-* 目录保留原环境。
 - 已知非中文语言、显式 CPU 或指定 Whisper 参数时走 faster-whisper。未知语言保留 `-l auto`，由首批有效结果判断是否有中文，未发现中文时交给 Whisper 自动识别。片头可能与正片语言不同，已知语言时显式指定。
 - 自动模式下，Qwen 缺依赖、加载或推理失败、对齐失败或无有效字幕时整片回退 Whisper Turbo。Whisper 优先复用可用环境，探测 CUDA 并在有 tiny 缓存时试算，GPU 转写失败重试 CPU int8。核对最后的 `SRT 已保存 [qwen]` 或 `[whisper]`，告知用户实际引擎及回退原因。
 - 下载脚本优先使用当前解释器中的 yt-dlp，缺失时自动准备外置下载环境。不要在技能目录或全局 Python 中写入依赖。可选增强为 FunASR、Ollama 及 YouTube 所用的 Node.js。
@@ -29,9 +30,10 @@ compatibility: Python 3.10+；ffmpeg/ffprobe；推荐 uv 与 Python 3.11；Qwen 
 | 变量 | 作用 |
 |---|---|
 | `VIDEO_TO_SRT_QWEN_PYTHON` | 指定可导入 qwen_asr 的 Python 可执行文件，按原样使用 |
+| `VIDEO_TO_SRT_DIAR_PYTHON` | 指定含 PyTorch 和支持 Nemotron 3 的 Transformers 的 Python 可执行文件，按原样使用 |
 | `VIDEO_TO_SRT_VENV` | 指定已有的 Whisper 虚拟环境目录 |
 | `VIDEO_TO_SRT_SKIP_DISCOVERY` | 设为 `1` 跳过 Whisper 环境扫描，先尝试当前解释器 |
-| `VIDEO_TO_SRT_MODEL_DIR` | 两个引擎的模型缓存根目录，优先级低于 `--model-dir`。Qwen 使用 `Qwen3-ASR-1.7B` 和 `Qwen3-ForcedAligner-0.6B` 两个子目录。未指定时 Whisper 优先复用发现的环境旁的 models 目录 |
+| `VIDEO_TO_SRT_MODEL_DIR` | 转写与说话人分段的模型根目录，优先级低于 `--model-dir`。Qwen 使用 `Qwen3-ASR-1.7B` 和 `Qwen3-ForcedAligner-0.6B` 两个子目录。分段使用 `Nemotron-3-Diarization` 子目录。未指定时 Whisper 优先复用发现的环境旁的 models 目录 |
 
 ## 下载媒体
 
@@ -80,6 +82,20 @@ python "<SKILL_DIR>\scripts\transcribe.py" <media-file> -l zh --engine whisper -
 - `-m/--model`、`--compute-type`、`--beam-size`、`--no-vad` 是 Whisper 专用参数，任一传入会使自动模式选择 Whisper。中文默认调用省略这些选项。
 - 批量递归处理视频和音频（含 m4a），跳过已有 SRT。同目录同名不同扩展名会保留原扩展名，例如 `talk.mp4.srt` 和 `talk.m4a.srt`。仅在用户要求重跑时使用 `--force`。校验完成后发布完整 SRT，失败保留原文件。
 
+## 区分说话人
+
+用户要区分发言人、给采访或圆桌标注说话人、输出分角色对话稿时，在单文件或批量命令上加 `--diarize`。普通字幕省略此选项。已有纯文本字幕不足以分辨声音，需从原音频或视频转写。使用独立文件保留普通字幕。
+
+```powershell
+python "<SKILL_DIR>\scripts\transcribe.py" "访谈.m4a" -l zh --diarize
+python "<SKILL_DIR>\scripts\batch_transcribe.py" "Videos" -l zh --diarize
+```
+
+- 默认生成 `访谈.speakers.srt`，单文件可用 `-o` 另行指定。批量遇到同名不同格式时保留扩展名。导出 TXT 时保留发言前缀。
+- 首次启用时在 `~/.video-to-srt/diar-venv` 自动准备独立环境，下载 [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) 权重约 397 MB，另需 PyTorch 等依赖。先按整段录音跟踪至多 8 名说话人，再运行转写。长音频的特征占用随时长增长。自动选择可用 CUDA 或 CPU。
+- Qwen 根据字词时间和发声区间拆分换人。Whisper 按整条字幕标主要发言人，可能合并短插话。要求严格使用 Qwen 时加 `--engine qwen`。分段失败时停止并报告原因，不以无标签文件充当结果。
+- `【说话人1】` 等编号限同一文件使用，跨文件不可直接对应。持续同时发声时可能标 `【说话人2·重叠】`，证据不足时可能标 `【未确定】`。标签用于定位发言，不确认真实姓名，不能导出分离音轨或保证还原每一句抢话。核对长片前、中、后的编号一致性，抽听短答、重叠和未确定处，再报告实际效果。
+
 ## 由执行任务的 Agent 校对（默认路径）
 
 校对由当前执行任务的 Agent 结合上下文完成，不要求部署 Ollama 或其他本地语言模型。
@@ -90,7 +106,7 @@ python "<SKILL_DIR>\scripts\transcribe.py" <media-file> -l zh --engine whisper -
 python "<SKILL_DIR>\scripts\srt_guard.py" backup <subtitle.srt>
 ```
 
-多人对话重点回听换人、抢话与相似人声。问号或字幕分行不代表说话人切换。用户需要说话人标签时，说明需额外的说话人分离与身份核对，不根据语义猜测人名。
+多人对话重点回听换人、抢话与相似人声。问号或字幕分行不代表说话人切换。校对时保留说话人标签，身份需有独立依据，不根据语义猜测人名。
 
 逐段检查：
 
@@ -179,4 +195,5 @@ python "<SKILL_DIR>\scripts\srt_to_txt.py" <subtitle.srt>
 ```powershell
 python -B "<SKILL_DIR>\scripts\self_test.py"
 python -B "<SKILL_DIR>\scripts\test_asr.py"
+python -B "<SKILL_DIR>\scripts\test_diarization.py"
 ```

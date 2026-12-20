@@ -29,10 +29,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def output_paths(videos):
-    normal = [v.with_suffix(".srt") for v in videos]
+def output_paths(videos, diarize=False):
+    normal = [transcribe.subtitle_path(v, diarize) for v in videos]
     counts = Counter(str(p).casefold() for p in normal)
-    paths = [v.with_name(v.name + ".srt") if counts[str(p).casefold()] > 1 else p
+    suffix = ".speakers.srt" if diarize else ".srt"
+    paths = [v.with_name(v.name + suffix) if counts[str(p).casefold()] > 1 else p
              for v, p in zip(videos, normal)]
     names = {str(p).casefold() for p in paths}
     if len(names) != len(paths) or names.intersection(str(v).casefold() for v in videos):
@@ -55,7 +56,7 @@ def main() -> int:
     videos = collect_videos(root, not args.no_recursive, extensions)
     try:
         transcribe.select_engine(args)
-        outputs = output_paths(videos)
+        outputs = output_paths(videos, args.diarize)
     except ValueError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2

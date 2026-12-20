@@ -7,10 +7,18 @@ import subprocess
 import sys
 import uuid
 
+from speaker_labels import ActivityError
 
+
+BAD_ACTIVITY = 65
 HOME = Path.home() / ".video-to-srt"
 MODELS = HOME / "models"
 QWEN_PYTHON = "VIDEO_TO_SRT_QWEN_PYTHON"
+DIAR_PYTHON = "VIDEO_TO_SRT_DIAR_PYTHON"
+DIAR_PACKAGES = (
+    "torch==2.6.0", "torchaudio==2.6.0", "transformers==5.27.1",
+    "numpy==1.26.4", "soundfile>=0.13.0", "soxr>=0.5.0",
+)
 QWEN_PACKAGES = (
     "torch==2.6.0", "torchaudio==2.6.0", "torchvision==0.21.0",
     "qwen-asr==0.0.6", "numpy==1.26.4", "huggingface-hub>=0.34,<1",
@@ -33,7 +41,7 @@ def runtime_env():
         "HF_HOME": "cache/hf", "NUMBA_CACHE_DIR": "cache/numba",
         "TORCH_HOME": "cache/torch", "HF_HUB_DISABLE_XET": "1",
         "UV_HTTP_TIMEOUT": "180", "HF_HUB_DOWNLOAD_TIMEOUT": "90",
-        "TRANSFORMERS_VERBOSITY": "error",
+        "TRANSFORMERS_VERBOSITY": "error", "HF_HUB_DISABLE_TELEMETRY": "1",
     }.items():
         env.setdefault(key, str(HOME / path) if "/" in path else path)
     return env
@@ -58,7 +66,7 @@ def install(engine, cuda, repair=False):
     """Create/repair only our own venv. Never install into a discovered environment."""
     if offline():
         raise RuntimeError("离线模式，跳过依赖安装")
-    if engine not in ("qwen", "whisper", "download"):
+    if engine not in ("qwen", "whisper", "download", "diar"):
         raise ValueError(engine)
     python = managed_python(engine)
     root = python.parent.parent
@@ -76,7 +84,8 @@ def install(engine, cuda, repair=False):
 
     # A clean pip environment repairs transitive imports without replacing the
     # selected CUDA wheels with the defaults from the main package index.
-    clean_pip = engine == "qwen" and repair and not uv
+    torch_packages = {"qwen": 3, "diar": 2}.get(engine, 0)
+    clean_pip = torch_packages and repair and not uv
     if root.exists() and (clean_pip or not python.is_file() or not _can_start(python)):
         # Keep a failed interpreter intact. Never clear an arbitrary directory.
         backup = root.with_name(f"{root.name}.broken-{uuid.uuid4().hex}")
@@ -89,11 +98,11 @@ def install(engine, cuda, repair=False):
             run([uv, "venv", "--python", "3.11", str(root)])
         else:
             run([sys.executable, "-m", "venv", str(root)])
-    packages = {"qwen": QWEN_PACKAGES, "whisper": WHISPER_PACKAGES,
+    packages = {"qwen": QWEN_PACKAGES, "whisper": WHISPER_PACKAGES, "diar": DIAR_PACKAGES,
                 "download": ("yt-dlp>=2025.1.0",)}[engine]
     if uv:
         cmd = [uv, "pip", "install", "--python", str(python)]
-        if engine == "qwen" and sys.platform in ("win32", "linux"):
+        if torch_packages and sys.platform in ("win32", "linux"):
             cmd.extend(["--torch-backend", "cu124" if cuda else "cpu"])
         if repair:
             cmd.append("--reinstall")
@@ -105,10 +114,10 @@ def install(engine, cuda, repair=False):
         cmd = [str(python), "-m", "pip", "install"]
         if repair and not clean_pip:
             cmd.append("--force-reinstall")
-        if engine == "qwen" and sys.platform in ("win32", "linux"):
+        if torch_packages and sys.platform in ("win32", "linux"):
             backend = "cu124" if cuda else "cpu"
-            run([*cmd, *QWEN_PACKAGES[:3], "--index-url", f"https://download.pytorch.org/whl/{backend}"])
-            packages = packages[3:]
+            run([*cmd, *packages[:torch_packages], "--index-url", f"https://download.pytorch.org/whl/{backend}"])
+            packages = packages[torch_packages:]
         run([*cmd, *packages])
     return python
 
@@ -129,29 +138,24 @@ def ensure_managed(engine, probe):
     return python, info
 
 
-def run_qwen(args, video, output, duration):
-    custom = os.environ.get(QWEN_PYTHON)
-    python = Path(custom).expanduser() if custom else managed_python("qwen")
-    cuda = args.device != "cpu"
-    cuda_build = cuda or bool(shutil.which("nvidia-smi"))
+def _run_torch(engine, override, args, video, output, options):
+    custom = os.environ.get(override)
+    python = Path(custom).expanduser() if custom else managed_python(engine)
+    cuda_build = (args.device == "cuda" or (engine == "qwen" and args.device != "cpu")
+                  or bool(shutil.which("nvidia-smi")))
     installed = False
     exists = python.is_file()
     if custom and not exists:
-        raise FileNotFoundError(f"{QWEN_PYTHON} 不可用：{python}")
+        raise FileNotFoundError(f"{override} 不可用：{python}")
     if not custom and (not exists or not _can_start(python)):
-        if args.engine == "auto" and not shutil.which("nvidia-smi"):
+        if engine == "qwen" and args.engine == "auto" and not shutil.which("nvidia-smi"):
             raise RuntimeError("未发现 NVIDIA 环境")
-        python = install("qwen", cuda_build, repair=exists)
+        python = install(engine, cuda_build, repair=exists)
         installed = True
     env = runtime_env()
-    script = Path(__file__).with_name("qwen_backend.py")
-    cmd = [
-        str(python), "-B", str(script), str(video), str(output),
-        "--duration", str(duration), "--language", args.language,
-        "--device", "cuda" if cuda else "cpu",
-        "--model-dir", str(Path(args.model_dir or MODELS).expanduser().resolve()),
-        "--batch-size", str(args.qwen_batch_size),
-    ]
+    script = Path(__file__).with_name(f"{engine}_backend.py")
+    cmd = [str(python), "-B", str(script), str(video), str(output),
+           "--model-dir", str(Path(args.model_dir or MODELS).expanduser().resolve()), *options]
     try:
         status = subprocess.run(cmd, env=env).returncode
     except OSError:
@@ -159,9 +163,25 @@ def run_qwen(args, video, output, duration):
             raise
         status = 78
     if status == 78 and not (custom or installed):
-        install("qwen", cuda_build, repair=True)
+        install(engine, cuda_build, repair=True)
         status = subprocess.run(cmd, env=env).returncode
-    if status == 42:
+    if engine == "qwen" and args.diarize and status == BAD_ACTIVITY:
+        raise ActivityError("说话人时间轴不可用")
+    if engine == "qwen" and status == 42:
         raise RuntimeError("自动检测为非中文")
     if status or not output.is_file() or not output.stat().st_size:
-        raise RuntimeError(f"Qwen3-ASR 未生成有效字幕（退出码 {status}）")
+        task = "Qwen3-ASR 转写" if engine == "qwen" else "Nemotron 说话人分段"
+        raise RuntimeError(f"{task}失败（退出码 {status}）")
+
+
+def run_diarization(args, video, activity):
+    _run_torch("diar", DIAR_PYTHON, args, video, activity, ["--device", args.device])
+
+
+def run_qwen(args, video, output, duration):
+    options = ["--duration", str(duration), "--language", args.language,
+               "--device", "cpu" if args.device == "cpu" else "cuda",
+               "--batch-size", str(args.qwen_batch_size)]
+    if args.diarize:
+        options.extend(["--activity", str(output.with_suffix(".activity.npy"))])
+    _run_torch("qwen", QWEN_PYTHON, args, video, output, options)

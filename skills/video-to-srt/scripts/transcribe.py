@@ -56,6 +56,7 @@ def add_asr_options(parser):
     parser.add_argument("--beam-size", type=int, help="Whisper 搜索宽度，默认 5")
     parser.add_argument("--no-vad", action="store_true", help="关闭 Whisper VAD")
     parser.add_argument("--qwen-batch-size", type=int, default=0, help="0 按可用显存选择")
+    parser.add_argument("--diarize", action="store_true", help="标注匿名说话人，默认输出 .speakers.srt")
     parser.add_argument("-f", "--force", action="store_true", help="覆盖已存在的输出")
 
 
@@ -109,12 +110,16 @@ def publish_posix(staged, output):
                 raise
 
 
+def subtitle_path(video, diarize=False):
+    return video.with_suffix(".speakers.srt" if diarize else ".srt")
+
+
 def transcribe(args):
     engine = select_engine(args)
     video = Path(args.video).expanduser().resolve(strict=True)
     if not video.is_file():
         raise ValueError(f"输入不是文件：{video}")
-    output = Path(args.output).expanduser().absolute() if args.output else video.with_suffix(".srt")
+    output = Path(args.output).expanduser().absolute() if args.output else subtitle_path(video, args.diarize)
     if output.is_symlink() or (output.exists() and (not output.is_file() or output.samefile(video))):
         raise ValueError(f"无效输出路径：{output}")
     if output.exists() and not args.force:
@@ -124,6 +129,10 @@ def transcribe(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".video-to-srt-") as tmp:
         staged = Path(tmp) / "result.srt"
+        if args.diarize:
+            # Only the speech recognizer may fall back. A diarization failure must
+            # not silently publish an unlabelled file under a speaker filename.
+            asr_runtime.run_diarization(args, video, staged.with_suffix(".activity.npy"))
         if engine == "qwen":
             try:
                 asr_runtime.run_qwen(args, video, staged, duration)

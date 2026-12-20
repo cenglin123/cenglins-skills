@@ -9,8 +9,9 @@ import sys
 import tempfile
 import time
 
-from asr_runtime import offline
+from asr_runtime import BAD_ACTIVITY, offline
 from transcribe import format_timestamp
+import speaker_labels
 
 
 RATE = 16000
@@ -72,7 +73,7 @@ def chunks(stream):
         tail = data[2 * cut:]
 
 
-def aligned_cues(text, stamps, length):
+def aligned_cues(text, stamps, length, activity=None, offset=0):
     """Recover punctuation from the original ASR text, using actual token boundaries."""
     text = " ".join(text.split())
     if not any(c.isalnum() for c in text):
@@ -101,6 +102,8 @@ def aligned_cues(text, stamps, length):
         if end - start > 7 or (cursor == len(raw) and end - start > 3):
             end = min(end, start + min(5.0, 1.2 + 0.3 * len(token.text)))
         spans.append((min(start, length), min(end, length), text[left:right]))
+    if activity is not None:
+        return speaker_labels.labeled_cues(spans, length, activity, offset, group_spans)
     return group_spans(spans, length)
 
 
@@ -150,24 +153,34 @@ def group_spans(spans, length):
     return cues
 
 
-def coalesce(cues):
+def coalesce(cues, diarize=False):
     """Join a clipped syllable across chunk boundaries without bridging a pause."""
     merged = []
     for start, stop, text in cues:
+        original = text
         if merged:
             left, right, prev = merged[-1]
+            prefix = ""
+            if diarize:
+                label, close, body = text.partition("】")
+                prefix = label + close
+                if not close or not body or not prev.startswith(prefix):
+                    merged.append((start, stop, text))
+                    continue
+                prev, text = prev[len(prefix):], body
             if (start - right <= 400 and stop - left <= 7000
                     and (right - left < 600 or stop - start < 600)
                     and not prev.endswith(("？", "?"))
                     and len(prev) + len(text) <= 31):
                 sep = " " if prev[-1].isascii() and text[0].isascii() else ""
-                merged[-1] = left, stop, prev + sep + text
+                merged[-1] = left, stop, prefix + prev + sep + text
                 continue
-        merged.append((start, stop, text))
-    return merged
+        merged.append((start, stop, original))
+    return speaker_labels.pad_short(merged) if diarize else merged
 
 
 def run(args, torch, model_class):
+    activity = speaker_labels.load_activity(args.activity) if args.activity else None
     if args.device == "cuda":
         if not torch.cuda.is_available():
             raise RuntimeError("Qwen 未发现可用 CUDA 设备")
@@ -209,7 +222,8 @@ def run(args, torch, model_class):
                         length = min(len(a) / RATE, args.duration - offset)
                         if length <= 0:
                             raise ValueError("音频长度超过容器时长")
-                        for left, right, text in aligned_cues(result.text, result.time_stamps, length):
+                        rows = aligned_cues(result.text, result.time_stamps, length, activity, offset)
+                        for left, right, text in rows:
                             a_ms, b_ms = round((offset + left) * 1000), round((offset + right) * 1000)
                             if not last_ms <= a_ms < b_ms <= round(args.duration * 1000):
                                 raise ValueError("字幕时间越界或重叠")
@@ -229,7 +243,7 @@ def run(args, torch, model_class):
             decoder.wait()
     if not cues:
         raise RuntimeError("Qwen 未识别到语音")
-    cues = coalesce(cues)
+    cues = coalesce(cues, activity is not None)
     with args.output.open("w", encoding="utf-8", newline="\n") as out:
         for count, (a_ms, b_ms, text) in enumerate(cues, 1):
             out.write(f"{count}\n{format_timestamp(a_ms / 1000)} --> "
@@ -244,6 +258,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--language", required=True)
     parser.add_argument("--duration", type=float, required=True)
+    parser.add_argument("--activity", type=Path)
     parser.add_argument("--batch-size", type=int, required=True)
     parser.add_argument("--device", required=True)
     parser.add_argument("--model-dir", type=Path, required=True)
@@ -256,6 +271,9 @@ def main():
         return 78
     try:
         return run(args, torch, Qwen3ASRModel)
+    except speaker_labels.ActivityError as exc:
+        print(exc, file=sys.stderr)
+        return BAD_ACTIVITY
     except Exception as exc:
         print(f"Qwen 转写失败：{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
