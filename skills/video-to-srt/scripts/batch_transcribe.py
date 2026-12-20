@@ -1,10 +1,15 @@
 import argparse
-import subprocess
+from collections import Counter
 import sys
 from pathlib import Path
 
 
-DEFAULT_EXTENSIONS = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
+sys.dont_write_bytecode = True
+
+import transcribe
+
+
+DEFAULT_EXTENSIONS = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".m4a", ".mp3", ".flac", ".ogg", ".wav", ".aac", ".opus")
 
 
 def collect_videos(root: Path, recursive: bool, extensions: set[str]) -> list[Path]:
@@ -18,14 +23,21 @@ def collect_videos(root: Path, recursive: bool, extensions: set[str]) -> list[Pa
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="批量调用 transcribe.py 生成 SRT")
     parser.add_argument("directory", nargs="?", default="Videos", help="视频目录；默认 Videos")
-    parser.add_argument("-l", "--language", default="auto")
-    parser.add_argument("-m", "--model", default="turbo")
-    parser.add_argument("-d", "--device", choices=("cpu", "cuda", "auto"), default="auto")
-    parser.add_argument("--compute-type")
+    transcribe.add_asr_options(parser)
     parser.add_argument("--extensions", default=",".join(DEFAULT_EXTENSIONS))
     parser.add_argument("--no-recursive", action="store_true")
-    parser.add_argument("-f", "--force", action="store_true")
     return parser
+
+
+def output_paths(videos):
+    normal = [v.with_suffix(".srt") for v in videos]
+    counts = Counter(str(p).casefold() for p in normal)
+    paths = [v.with_name(v.name + ".srt") if counts[str(p).casefold()] > 1 else p
+             for v, p in zip(videos, normal)]
+    names = {str(p).casefold() for p in paths}
+    if len(names) != len(paths) or names.intersection(str(v).casefold() for v in videos):
+        raise ValueError("字幕与其他输入或输出重名，请用单文件 -o 指定不同的输出路径")
+    return paths
 
 
 def main() -> int:
@@ -41,38 +53,31 @@ def main() -> int:
         if item.strip()
     }
     videos = collect_videos(root, not args.no_recursive, extensions)
-    script = Path(__file__).with_name("transcribe.py")
+    try:
+        transcribe.select_engine(args)
+        outputs = output_paths(videos)
+    except ValueError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
     print(f"找到 {len(videos)} 个视频")
 
     failed: list[Path] = []
     skipped = 0
-    for index, video in enumerate(videos, start=1):
-        output = video.with_suffix(".srt")
+    for index, (video, output) in enumerate(zip(videos, outputs), start=1):
         if output.exists() and not args.force:
+            if not output.is_file() or not output.stat().st_size:
+                print(f"无效或空白的已有输出：{output}，请核对后再重跑", file=sys.stderr)
+                failed.append(video)
+                continue
             skipped += 1
             print(f"[{index}/{len(videos)}] 跳过已有字幕：{video.name}")
             continue
 
-        command = [
-            sys.executable,
-            str(script),
-            str(video),
-            "--output",
-            str(output),
-            "--language",
-            args.language,
-            "--model",
-            args.model,
-            "--device",
-            args.device,
-        ]
-        if args.compute_type:
-            command.extend(("--compute-type", args.compute_type))
-        if args.force:
-            command.append("--force")
-
-        print(f"[{index}/{len(videos)}] 转写：{video.name}")
-        if subprocess.run(command).returncode != 0:
+        print(f"[{index}/{len(videos)}] 转写：{video.name}", flush=True)
+        try:
+            transcribe.transcribe(argparse.Namespace(**vars(args), video=video, output=output))
+        except Exception as exc:
+            print(f"错误：{exc}", file=sys.stderr)
             failed.append(video)
 
     print(f"完成：成功 {len(videos) - skipped - len(failed)}，跳过 {skipped}，失败 {len(failed)}")

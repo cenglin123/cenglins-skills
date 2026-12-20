@@ -1,13 +1,13 @@
 interface:
   display_name: "Video to SRT"
-  short_description: "使用 faster-whisper 将视频转录为 SRT 字幕，支持 GPU 加速、多语言检测、进度显示和长字幕校对"
+  short_description: "中文使用 Qwen3-ASR 对齐 SRT 字幕，Whisper 备用，支持批量和校对"
   default_prompt: "将视频转换为 SRT 字幕并按需校对"
 
 tools:
   - type: function
     function:
       name: transcribe_video_to_srt
-      description: "将单个本地视频文件通过 faster-whisper 转录为 SRT 字幕文件"
+      description: "将本地媒体转写为 SRT，中文优先 Qwen3-ASR，Whisper 备用"
       parameters:
         type: object
         properties:
@@ -20,9 +20,13 @@ tools:
           language:
             type: string
             description: "语言代码（如 zh/en/fr），未指定或传入 auto 时由模型自动检测（可选）"
+          engine:
+            type: string
+            enum: [auto, qwen, whisper]
+            description: "默认 auto，强制 qwen 时不回退"
           model:
             type: string
-            description: "faster-whisper 模型名称（可选，默认 turbo）"
+            description: "仅在指定 Whisper 时填写模型名称或路径，中文默认留空"
           device:
             type: string
             description: "运行设备（可选，默认 auto 自动选择，可填 cuda/cpu）"
@@ -46,6 +50,7 @@ invocation:
     - "${video}"
     - "--output=${output}"
     - "--language=${language}"
+    - "--engine=${engine}"
     - "--model=${model}"
     - "--device=${device}"
     - "--model-dir=${model_dir}"

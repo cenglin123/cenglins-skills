@@ -1,7 +1,14 @@
 import argparse
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
+
+sys.dont_write_bytecode = True
+
+import asr_runtime
+
 
 SHORT_LINK_HOSTS = ("b23.tv", "youtu.be")
 
@@ -12,6 +19,8 @@ def working_root() -> Path:
 
 def resolve_url(url: str) -> str:
     """把 b23.tv / youtu.be 等分享短链还原为网页端 URL；失败时原样返回。"""
+    if urlsplit(url).hostname not in SHORT_LINK_HOSTS:
+        return url
     try:
         import requests
 
@@ -40,15 +49,18 @@ def load_urls(values: list[str], input_file: str | None) -> list[str]:
     return list(dict.fromkeys(urls))
 
 
-def platform_args(url: str, quality: str) -> list[str]:
+def platform_args(url: str, quality: str, audio_only: bool = False) -> list[str]:
     """按平台给出已验证可用的格式参数；其他平台交给 yt-dlp 默认行为。"""
     args: list[str] = []
-    if "youtube.com" in url or "youtu.be" in url:
+    host = urlsplit(url).hostname or ""
+    if host in ("youtube.com", "youtu.be") or host.endswith(".youtube.com"):
         # web/ios/tv 客户端常返回 403 或缺格式；android 客户端可用，但需要 JS runtime
         args += ["--js-runtimes", "node", "--extractor-args", "youtube:player_client=android"]
         args += ["-f", "18"]  # 360p 合流，转录够用且稳定
-    elif "bilibili.com" in url or "b23.tv" in url:
-        if quality == "worst":
+    elif host in ("bilibili.com", "b23.tv") or host.endswith(".bilibili.com"):
+        if audio_only:
+            args += ["-f", "ba[ext=m4a]/ba/b"]
+        elif quality == "worst":
             args += ["-f", "worstvideo+worstaudio/worst"]
         else:
             args += ["-f", "bv*+ba/b"]
@@ -96,8 +108,15 @@ def main() -> int:
 
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    python = sys.executable
+    if importlib.util.find_spec("yt_dlp") is None:
+        def probe(exe):
+            return subprocess.run([str(exe), "-B", "-c", "import yt_dlp"],
+                                  capture_output=True, timeout=30).returncode == 0
+        python, _ = asr_runtime.ensure_managed("download", probe)
     command = [
-        sys.executable,
+        str(python),
+        "-B",
         "-m",
         "yt_dlp",
         "--windows-filenames",
@@ -120,14 +139,15 @@ def main() -> int:
         command.extend(("-x", "--audio-format", "m4a"))
     else:
         command.extend(("--merge-output-format", "mp4"))
-    command.extend(platform_args(resolved[0], args.quality))
     if args.with_danmaku:
         command.extend(("--write-subs", "--sub-langs", "danmaku"))
-    if not args.force:
-        command.append("--no-overwrites")
-    command.extend(resolved)
-
-    return subprocess.run(command).returncode
+    command.append("--force-overwrites" if args.force else "--no-overwrites")
+    failed = False
+    for url in resolved:
+        options = platform_args(url, args.quality, args.audio_only)
+        if subprocess.run([*command, *options, "--", url]).returncode:
+            failed = True
+    return int(failed)
 
 
 if __name__ == "__main__":

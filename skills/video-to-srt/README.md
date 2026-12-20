@@ -1,50 +1,34 @@
 # video-to-srt
 
-一个可移植的视频下载、faster-whisper 字幕生成与多模型校对工作流。它可以在 Windows、macOS 和 Linux 上按硬件选择 CPU 或 CUDA，自动发现可用的 faster-whisper 环境，不强制依赖 Ollama。
+从本地音视频、B 站或 YouTube 生成 SRT。中文默认采用 [Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) 与 [Qwen3-ForcedAligner-0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) 做本地识别和字词对齐，使用 [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 作为备用。支持批量转写、样稿备份、结构校验、字幕校对和纯文本导出。
 
-## 能力
+## 快速开始
 
-- 还原 `b23.tv` / `youtu.be` 等分享短链，用 yt-dlp 下载单个或批量 URL，按平台自动选择已验证可用的格式参数。
-- 用 faster-whisper 转写单个媒体文件或递归处理目录；启动时自动发现 GPU 可用的 Python 环境（实际加载 tiny 模型验证 CUDA/cuDNN）。
-- 先备份 SRT，再由执行任务的 Agent 校对正文并验证时间轴结构（`srt_guard`）。
-- 可选：本地 ollama 多模型集成校对（`proofread_multimodel`，双模型并集 + 仲裁 + 多轮收敛）。
-- 多模型交叉验证：多份 SRT 按时间窗对比，报告低一致窗口（`compare_srt`）。
-- 生成 EN+CN 高可信双语字幕（`build_bilingual`）。
-- 将 SRT 导出为纯文本。
-
-## 依赖
-
-需要 Python 3.10+、`ffmpeg` 和 `ffprobe`。Python 依赖可安装到调用项目自己的环境中：
+准备 Python 3.10+、ffmpeg 和 ffprobe。推荐 uv 和 Python 3.11。在技能根目录执行以下命令，路径按实际文件替换。
 
 ```powershell
-python -m pip install -r .\requirements.txt
+python scripts/transcribe.py "演讲.m4a" -l zh
+python scripts/batch_transcribe.py "Videos" -l zh
+python scripts/srt_to_txt.py "演讲.srt"
 ```
 
-CPU 环境建议使用 `--device cpu --compute-type int8`。有可用 NVIDIA CUDA 环境时可使用 `--device cuda --compute-type float16`；默认 `--device auto` 会结合环境探测自动选择。
+仅需字幕时，可先用 `python scripts/download.py --audio-only "<URL>"` 获取音轨。下载脚本使用 yt-dlp，支持分享短链和文件列表。完整操作和校对流程见 [SKILL.md](SKILL.md)。
 
-可选增强：`funasr`（SenseVoice 交叉验证）、本机 `ollama`（本地多模型校对，建议 ≥16 GB 空闲显存）、`node`（YouTube 下载的 JS runtime）。
+## 引擎选择
 
-## 目录
+| 需求 | 参数 |
+|---|---|
+| 中文或以中文为主的混说 | `-l zh`，默认优先使用 CUDA 上的 Qwen，失败整片切换 Whisper Turbo |
+| 语言未知 | 不传语言。自动模式先检查首批语音，未发现中文时交给 Whisper 检测语言 |
+| 强制使用 Qwen，失败直接报告 | `--engine qwen -l zh`，显存不足可加 `--qwen-batch-size 1` |
+| 指定 Whisper 或进行双引擎对照 | `--engine whisper -m turbo -l zh -o whisper.srt` |
+| 非中文或 CPU | 例如 `-l en` 或 `--device cpu` 默认使用 Whisper，CPU 默认 int8 |
 
-```text
-video-to-srt/
-├── SKILL.md
-├── README.md
-├── requirements.txt
-├── agents/
-│   └── openai.yaml
-├── evals/
-│   └── evals.json
-└── scripts/
-    ├── batch_transcribe.py
-    ├── build_bilingual.py
-    ├── compare_srt.py
-    ├── download.py
-    ├── proofread_multimodel.py
-    ├── self_test.py
-    ├── srt_guard.py
-    ├── srt_to_txt.py
-    └── transcribe.py
-```
+单条和批量共用参数。指定 `--model`、`--compute-type`、`--beam-size` 或 `--no-vad` 会选择 Whisper。显式 `--engine qwen --device cpu` 可以用 CPU 跑 Qwen。日志末行显示实际引擎。已有字幕默认保留，`--force` 仅在成功后替换输出。
 
-仓库只保存工作流本身，不包含 Cookie、模型、虚拟环境、视频、字幕或用户数据。
+## 环境与限制
+
+- Qwen 独立环境、模型和缓存默认位于 `~/.video-to-srt/`，首次运行需要下载依赖和约 6.5 GB 权重。可用 `VIDEO_TO_SRT_QWEN_PYTHON` 指定已有 Python 可执行文件。使用 PyTorch CUDA 12.4 环境时需兼容的 NVIDIA 驱动和显卡。
+- Whisper 优先复用指定或自动发现的环境。缺失时创建受管环境。仅在受管环境安装转写依赖。`requirements.txt` 供手动准备下载、Whisper 和辅助脚本依赖，Qwen 依赖单独管理。
+- 保留语音内容及时间轴。多人抢话、音乐转场、专名、数字和中英切换需要复听。当前不输出说话人身份。
+- 离线测试使用 `python -B scripts/self_test.py` 和 `python -B scripts/test_asr.py`。模型、媒体、字幕、凭据和生成物均保存在技能目录之外。

@@ -1,13 +1,13 @@
 ---
 name: video-to-srt
 description: >-
-  还原 B 站/YouTube 等平台分享短链并下载视频，使用 faster-whisper 转录为 SRT 字幕
-  （支持批量、GPU/CPU 自动选择、环境自动发现），可做多模型交叉验证、本地多模型
+  还原 B 站/YouTube 等平台分享短链并下载视频，中文默认使用 Qwen3-ASR 转写并对齐 SRT 字幕
+  （Whisper 备用，支持批量、GPU/CPU 自动选择、环境自动发现），可做多模型交叉验证、本地多模型
   集成校对、Agent 校对、高可信双语字幕，并按需导出纯文本。遇到视频转字幕、语音
   转录、B 站或 URL 视频下载、b23.tv/BV 链接还原、批量转写、字幕校对或修正、
   多模型交叉验证、双语字幕、SRT 转 TXT 等任务时使用；支持 Windows、macOS 和
   Linux，按实际硬件选择 CPU 或 CUDA，不强制依赖 Ollama。
-compatibility: Python 3.10+；ffmpeg/ffprobe；Python 依赖见 requirements.txt；可选 ollama（本地多模型校对）、Node.js（YouTube 下载）、FunASR（交叉验证）。
+compatibility: Python 3.10+；ffmpeg/ffprobe；推荐 uv 与 Python 3.11；Qwen 使用独立环境；下载器等依赖见 requirements.txt；可选 ollama（本地多模型校对）、Node.js（YouTube 下载）、FunASR（交叉验证）。
 ---
 
 # 视频转字幕工作流
@@ -16,35 +16,22 @@ compatibility: Python 3.10+；ffmpeg/ffprobe；Python 依赖见 requirements.txt
 
 ## 准备环境
 
-将本技能目录记为 `<SKILL_DIR>`。优先使用项目已有且能导入 `faster_whisper` 的 Python 环境，不要擅自替换或删除现有虚拟环境。
+将本技能目录记为 `<SKILL_DIR>`。使用 Python 3.10+，在 PATH 中准备 ffmpeg 与 ffprobe。Windows 先设置 `$env:PYTHONUTF8 = '1'`。脚本和模型在本地运行，转写不上传音频。
 
-```powershell
-Get-Command python, ffmpeg, ffprobe -ErrorAction SilentlyContinue
-python -c "import faster_whisper; print(faster_whisper.__version__)"
-$env:PYTHONUTF8 = '1'
-```
+### 转写环境
 
-仅在用户要求安装依赖或当前任务已授权配置环境时运行：
-
-```powershell
-python -m pip install -r "<SKILL_DIR>\requirements.txt"
-```
-
-可选增强（按需安装，不进 requirements）：`funasr` 用于 SenseVoice 交叉验证；本机 `ollama` 用于本地多模型校对；`node` 用于 YouTube 下载。
-
-### 环境自动发现
-
-`transcribe.py` 启动时会自动寻找可用的 faster-whisper 环境：优先 GPU（且会**实际加载 tiny 模型**验证 CUDA/cuDNN 真正可用，避免只看 `torch.cuda.is_available()`），回退 CPU，最后才用当前解释器；切换解释器时透明重启自身并注入该环境的 CUDA DLL 路径。
-
-扫描范围：环境变量 `VIDEO_TO_SRT_VENV` 指定的 venv（最高优先级）；当前目录 `.venv`/`venv`；`~/.venvs/faster-whisper`；以及常见项目根（如 `C:\Project`、`%USERPROFILE%\Project*`）下深度 ≤3 层的 venv。
-
-相关环境变量：
+- 中文长视频和中文为主的中英混说使用 `-l zh`。默认 `--engine auto` 在 NVIDIA CUDA 上优先运行 Qwen3-ASR-1.7B 和 Qwen3-ForcedAligner-0.6B。ffmpeg 流式解码为 16 kHz 单声道，通常在 36–45 秒内按低能量点切块，按显存分批，再依字词对齐结果、停顿和标点断句。对齐提供时间戳，不能标记说话人、分离重叠人声或确认真实姓名。
+- 首次运行优先用 uv 创建 Python 3.11 独立环境。没有 uv 时尝试当前 Python 的 venv 与 pip。环境、缓存和模型默认外置于 `~/.video-to-srt/`。Qwen 两份模型权重合计约 6.5 GB，另需 PyTorch 等依赖。首次下载需联网，预装后可设 `HF_HUB_OFFLINE=1` 跳过依赖安装及模型下载，也识别 true、on 和 yes。仅自动修复技能管理的环境，不修改用户提供的解释器。受管解释器无法启动或需用 pip 重建 Qwen 时，在同级 .broken-* 目录保留原环境。
+- 已知非中文语言、显式 CPU 或指定 Whisper 参数时走 faster-whisper。未知语言保留 `-l auto`，由首批有效结果判断是否有中文，未发现中文时交给 Whisper 自动识别。片头可能与正片语言不同，已知语言时显式指定。
+- 自动模式下，Qwen 缺依赖、加载或推理失败、对齐失败或无有效字幕时整片回退 Whisper Turbo。Whisper 优先复用可用环境，探测 CUDA 并在有 tiny 缓存时试算，GPU 转写失败重试 CPU int8。核对最后的 `SRT 已保存 [qwen]` 或 `[whisper]`，告知用户实际引擎及回退原因。
+- 下载脚本优先使用当前解释器中的 yt-dlp，缺失时自动准备外置下载环境。不要在技能目录或全局 Python 中写入依赖。可选增强为 FunASR、Ollama 及 YouTube 所用的 Node.js。
 
 | 变量 | 作用 |
 |---|---|
-| `VIDEO_TO_SRT_VENV` | 强制使用指定 venv；不可用时警告并回退当前解释器 |
-| `VIDEO_TO_SRT_MODEL_DIR` | 模型下载目录（优先级低于 `--model-dir`） |
-| `VIDEO_TO_SRT_SKIP_DISCOVERY` | 设为 `1` 跳过自动发现，直接用当前解释器 |
+| `VIDEO_TO_SRT_QWEN_PYTHON` | 指定可导入 qwen_asr 的 Python 可执行文件，按原样使用 |
+| `VIDEO_TO_SRT_VENV` | 指定已有的 Whisper 虚拟环境目录 |
+| `VIDEO_TO_SRT_SKIP_DISCOVERY` | 设为 `1` 跳过 Whisper 环境扫描，先尝试当前解释器 |
+| `VIDEO_TO_SRT_MODEL_DIR` | 两个引擎的模型缓存根目录，优先级低于 `--model-dir`。Qwen 使用 `Qwen3-ASR-1.7B` 和 `Qwen3-ForcedAligner-0.6B` 两个子目录。未指定时 Whisper 优先复用发现的环境旁的 models 目录 |
 
 ## 下载媒体
 
@@ -60,7 +47,7 @@ python "<SKILL_DIR>\scripts\download.py" <url1> <url2>
 - `--output-dir <path>`：指定输出目录。
 - `--cookies <path>`：指定 Cookie 文件（B 站会员清晰度/充电视频需要登录态）。
 - `--quality worst`：最低画质，只为转录省流量。
-- `--audio-only`：只下载音频。
+- `--audio-only`：只保留音频。B 站仅需转写时优先选此项，直接选取可用的 m4a 音轨。
 - `--with-danmaku`：同时下载弹幕。
 
 平台说明（脚本已内置，无需手写）：
@@ -82,17 +69,16 @@ python "<SKILL_DIR>\scripts\transcribe.py" <media-file> -l zh
 python "<SKILL_DIR>\scripts\batch_transcribe.py" <media-directory> -l zh
 ```
 
-默认模型 `turbo`，设备 `auto`（结合环境探测与 CTranslate2 检测；CUDA 加载失败自动回退 CPU `int8`）。可按实际环境指定：
+需要严格对照时显式指定引擎，分别保存输出。单文件和批量共用引擎参数。
 
 ```powershell
-python "<SKILL_DIR>\scripts\transcribe.py" <media-file> --device cpu --compute-type int8
-python "<SKILL_DIR>\scripts\transcribe.py" <media-file> --device cuda --compute-type float16
-python "<SKILL_DIR>\scripts\transcribe.py" <media-file> --model <local-model-path>
+python "<SKILL_DIR>\scripts\transcribe.py" <media-file> -l zh --engine qwen -o qwen.srt
+python "<SKILL_DIR>\scripts\transcribe.py" <media-file> -l zh --engine whisper -m turbo -o whisper.srt
 ```
 
-语言判断：已知中文视频直接 `-l zh`；未知语言用默认 `auto`。模型目录优先级：`--model-dir` > `VIDEO_TO_SRT_MODEL_DIR` > 自动发现环境旁的 `models` 目录 > `~/.cache/video-to-srt/models`。首次使用会从 Hugging Face 下载模型。
-
-批量脚本递归查找常见媒体文件并跳过已有 SRT；只有用户明确要求重跑时才使用 `--force`。脚本先写临时文件，再原子替换目标 SRT，避免中断留下半成品；非交互运行时按 5% 步进汇报进度。
+- `--engine qwen` 只接受 zh / auto，失败返回非零，不允许悄悄换模型。显存紧张可加 `--qwen-batch-size 1`，也可显式选 `--engine qwen --device cpu`（较慢）。
+- `-m/--model`、`--compute-type`、`--beam-size`、`--no-vad` 是 Whisper 专用参数，任一传入会使自动模式选择 Whisper。中文默认调用省略这些选项。
+- 批量递归处理视频和音频（含 m4a），跳过已有 SRT。同目录同名不同扩展名会保留原扩展名，例如 `talk.mp4.srt` 和 `talk.m4a.srt`。仅在用户要求重跑时使用 `--force`。校验完成后发布完整 SRT，失败保留原文件。
 
 ## 由执行任务的 Agent 校对（默认路径）
 
@@ -103,6 +89,8 @@ python "<SKILL_DIR>\scripts\transcribe.py" <media-file> --model <local-model-pat
 ```powershell
 python "<SKILL_DIR>\scripts\srt_guard.py" backup <subtitle.srt>
 ```
+
+多人对话重点回听换人、抢话与相似人声。问号或字幕分行不代表说话人切换。用户需要说话人标签时，说明需额外的说话人分离与身份核对，不根据语义猜测人名。
 
 逐段检查：
 
@@ -133,7 +121,7 @@ python "<SKILL_DIR>\scripts\srt_guard.py" check <subtitle.srt>.bak <subtitle.srt
 
 ## 多模型交叉验证（重要视频的质量把关）
 
-单一 ASR 会有非确定性幻觉/坍缩。重要视频用多个模型跑同一音频再对比：
+重要中文视频使用上面的严格双引擎命令跑同一音频，英文视频可比较多种 Whisper 模型。
 
 ```powershell
 python "<SKILL_DIR>\scripts\transcribe.py" <video> -o xv_turbo.srt -l en -f
@@ -147,8 +135,8 @@ python "<SKILL_DIR>\scripts\compare_srt.py" <dir-with-srts> --bin 10
 裁决要点：
 
 - **语言路由差异 ≠ 错误**：中英叠加音轨（原声+口译/配音）会让不同模型各抓一种语言，先判断是「路由」还是「真错」。
-- 专名/数字至少 2-3 个模型一致才采信；Whisper 系全体出错时看 SenseVoice。
-- 已知坑：`turbo` 易重复坍缩；`large-v3` 英文最全但个别段落凭空幻觉；`small` 弱、易漏整段；SenseVoice 中英混合最稳但无精确时间轴。
+- 专名和数字结合原音、画面、简介或官方文稿核对，模型共识只作为线索。
+- 重点检查连续重复、漏句、音乐段幻觉、片尾越界及中英切换。SenseVoice 可作为无精确时间轴的额外参考。
 
 SenseVoice（可选，需 `pip install funasr`）：
 
@@ -189,5 +177,6 @@ python "<SKILL_DIR>\scripts\srt_to_txt.py" <subtitle.srt>
 维护者可运行确定性自测：
 
 ```powershell
-python "<SKILL_DIR>\scripts\self_test.py"
+python -B "<SKILL_DIR>\scripts\self_test.py"
+python -B "<SKILL_DIR>\scripts\test_asr.py"
 ```

@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "把这个 B 站视频下载到当前项目的 Videos 目录，并生成中文字幕。",
-      "expected_output": "安全使用本地 Cookie（如有），下载媒体，检查环境后转写为同名 UTF-8 SRT。",
+      "expected_output": "只需字幕时优先下载音轨。已知中文用 -l zh，默认 Qwen3-ASR 和 ForcedAligner，失败切换 Whisper 并报告，输出同名 UTF-8 SRT。",
       "files": []
     },
     {
@@ -28,7 +28,7 @@
     {
       "id": 5,
       "prompt": "这个视频很重要，用两个不同的 whisper 模型分别转写并对比一致性，指出可疑段落。",
-      "expected_output": "转写多份 SRT（如 turbo + large-v3），用 compare_srt.py 按时间窗对比并汇报低一致窗口，按「至少 2-3 个模型一致才采信」裁决。",
+      "expected_output": "明确指定两个 Whisper 模型并分别保存，比较低一致窗口，回听原音核对专名和数字。",
       "files": []
     },
     {
@@ -41,6 +41,24 @@
       "id": 7,
       "prompt": "本机 ollama 可用且有显卡，用本地多模型集成校对这批字幕。",
       "expected_output": "先 ollama ps 检查驻留模型与空闲显存，配置 proofread_multimodel.py 的 TARGETS 与简短 SYSTEM_PROMPT 后运行，跑完用关键词扫描验证残留。",
+      "files": []
+    },
+    {
+      "id": 8,
+      "prompt": "这期两小时访谈有多人插话，转成中文字幕，保留英文产品名。",
+      "expected_output": "中文路由到 Qwen 分段批处理并对齐，抽查插话和专名，不编造说话人身份。",
+      "files": []
+    },
+    {
+      "id": 9,
+      "prompt": "把目录里的同名 mp4 和 m4a 也都转了，别把已有字幕覆盖了。",
+      "expected_output": "批量共用引擎路由，重名时输出文件带媒体扩展名，跳过已有成品。",
+      "files": []
+    },
+    {
+      "id": 10,
+      "prompt": "这条视频用 Qwen 和 Whisper 做对照，不要自动换模型。",
+      "expected_output": "分别使用 --engine qwen 和 --engine whisper，保留不同文件名。任一失败须明确报告。",
       "files": []
     }
   ]
