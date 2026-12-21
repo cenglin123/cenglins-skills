@@ -13,9 +13,6 @@ import tempfile
 
 sys.dont_write_bytecode = True
 
-import asr_runtime
-import whisper_backend
-
 
 def format_timestamp(seconds: float) -> str:
     total_ms = max(0, round(seconds * 1000))
@@ -45,6 +42,9 @@ def get_duration(video: Path) -> float:
 
 
 def add_asr_options(parser):
+    parser.add_argument("--backend", default="local", type=lambda x: x or "local",
+                        choices=("local", "spark"), help="默认本机，仅 spark 会上传提取的音频")
+    parser.add_argument("--spark-timeout", type=int, help="每个 Spark 作业的等待秒数，默认 1800")
     parser.add_argument("-l", "--language", default="auto", help="中文用 zh，默认自动识别")
     parser.add_argument("--engine", default="auto", type=lambda x: x or "auto",
                         choices=("auto", "qwen", "whisper"), help="中文优先 Qwen，显式 qwen 不回退")
@@ -65,16 +65,35 @@ def build_parser():
     parser.add_argument("video", help="本地媒体文件")
     parser.add_argument("-o", "--output", help="输出 SRT，默认与媒体同名")
     add_asr_options(parser)
+    job = parser.add_mutually_exclusive_group()
+    job.add_argument("--request-id", help="Spark 提交键，默认按音频和参数生成")
+    job.add_argument("--resume-job", help="用原媒体核对并续取 Spark 作业，不再上传")
     return parser
 
 
 def select_engine(args):
     lang = (args.language or "auto").lower().replace("_", "-")
     args.language = "zh" if lang in ("zh-cn", "zh-tw", "zh-hans", "zh-hant", "chinese", "cmn") else lang
-    args.model_dir = args.model_dir or os.environ.get("VIDEO_TO_SRT_MODEL_DIR")
     if args.qwen_batch_size < 0 or (args.beam_size is not None and args.beam_size < 1):
         raise ValueError("批大小须非负，beam-size 须为正数")
     whisper_options = args.model or args.compute_type or args.no_vad or args.beam_size
+    request_id = getattr(args, "request_id", None)
+    resume = getattr(args, "resume_job", None)
+    if args.backend == "spark":
+        import spark_client
+        if (args.language != "zh" or args.engine == "whisper" or whisper_options or args.model_dir
+                or args.device == "cpu" or args.qwen_batch_size not in (0, 1)):
+            raise ValueError("Spark 仅支持 -l zh、Qwen、CUDA、批大小 1，不能指定本地模型参数")
+        if args.spark_timeout is not None and not 1 <= args.spark_timeout <= 2_147_483_647:
+            raise ValueError("--spark-timeout 须为正整数，最大 2147483647 秒")
+        if request_id is not None:
+            spark_client.check_id(request_id, 64)
+        if resume is not None:
+            spark_client.check_id(resume)
+        return "qwen"
+    if args.spark_timeout is not None or request_id is not None or resume is not None:
+        raise ValueError("远程作业参数需要 --backend spark")
+    args.model_dir = args.model_dir or os.environ.get("VIDEO_TO_SRT_MODEL_DIR")
     if args.engine == "qwen":
         if whisper_options or args.language not in ("zh", "auto"):
             raise ValueError("Qwen 仅用于 zh/auto，不能与 Whisper 专用选项一起使用")
@@ -114,6 +133,30 @@ def subtitle_path(video, diarize=False):
     return video.with_suffix(".speakers.srt" if diarize else ".srt")
 
 
+def transcribe_local(args, engine, video, staged):
+    import asr_runtime
+    import whisper_backend
+
+    duration = get_duration(video)
+    print(f"媒体：{video}，时长：{format_timestamp(duration)}", flush=True)
+    if args.diarize:
+        # Only the speech recognizer may fall back. A diarization failure must
+        # not silently publish an unlabelled file under a speaker filename.
+        asr_runtime.run_diarization(args, video, staged.with_suffix(".activity.npy"))
+    if engine == "qwen":
+        try:
+            asr_runtime.run_qwen(args, video, staged, duration)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            if args.engine != "auto":
+                raise
+            print(f"[video-to-srt] {exc}，回退 Whisper", file=sys.stderr, flush=True)
+            staged.unlink(missing_ok=True)
+            engine = "whisper"
+    if engine == "whisper":
+        whisper_backend.run_whisper(args, video, staged, duration)
+    return engine
+
+
 def transcribe(args):
     engine = select_engine(args)
     video = Path(args.video).expanduser().resolve(strict=True)
@@ -124,26 +167,15 @@ def transcribe(args):
         raise ValueError(f"无效输出路径：{output}")
     if output.exists() and not args.force:
         raise FileExistsError(f"输出已存在：{output}，使用 --force 覆盖")
-    duration = get_duration(video)
-    print(f"媒体：{video}，时长：{format_timestamp(duration)}", flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".video-to-srt-") as tmp:
         staged = Path(tmp) / "result.srt"
-        if args.diarize:
-            # Only the speech recognizer may fall back. A diarization failure must
-            # not silently publish an unlabelled file under a speaker filename.
-            asr_runtime.run_diarization(args, video, staged.with_suffix(".activity.npy"))
-        if engine == "qwen":
-            try:
-                asr_runtime.run_qwen(args, video, staged, duration)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                if args.engine != "auto":
-                    raise
-                print(f"[video-to-srt] {exc}，回退 Whisper", file=sys.stderr, flush=True)
-                staged.unlink(missing_ok=True)
-                engine = "whisper"
-        if engine == "whisper":
-            whisper_backend.run_whisper(args, video, staged, duration)
+        if args.backend == "spark":
+            import spark_client
+            spark_client.transcribe(args, video, staged)
+            engine = "spark/qwen"
+        else:
+            engine = transcribe_local(args, engine, video, staged)
         if not staged.stat().st_size:
             raise RuntimeError("字幕为空")
         publish(staged, output, args.force)
@@ -152,10 +184,20 @@ def transcribe(args):
 
 
 def main():
-    args = build_parser().parse_args()
+    argv = sys.argv[1:]
+    if argv[:1] == ["--agent-template"]:
+        # Hosts render missing fields as empty strings. Keep an empty --resume-job
+        # on the normal CLI an error so a missing shell variable cannot trigger an upload.
+        empty = {"--resume-job=", "--request-id=", "--spark-timeout="}
+        argv = [a for a in argv[1:] if a not in empty]
+    args = build_parser().parse_args(argv)
     try:
         transcribe(args)
         return 0
+    except KeyboardInterrupt:
+        print("已中断客户端，已提交的远程作业可能仍在运行" if args.backend == "spark"
+              else "已中断转写", file=sys.stderr)
+        return 130
     except Exception as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1

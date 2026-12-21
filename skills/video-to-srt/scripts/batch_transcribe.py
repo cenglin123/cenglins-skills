@@ -63,12 +63,14 @@ def main() -> int:
     print(f"找到 {len(videos)} 个视频")
 
     failed: list[Path] = []
-    skipped = 0
+    skipped = succeeded = 0
     for index, (video, output) in enumerate(zip(videos, outputs), start=1):
         if output.exists() and not args.force:
             if not output.is_file() or not output.stat().st_size:
                 print(f"无效或空白的已有输出：{output}，请核对后再重跑", file=sys.stderr)
                 failed.append(video)
+                if args.backend == "spark":
+                    break
                 continue
             skipped += 1
             print(f"[{index}/{len(videos)}] 跳过已有字幕：{video.name}")
@@ -77,11 +79,19 @@ def main() -> int:
         print(f"[{index}/{len(videos)}] 转写：{video.name}", flush=True)
         try:
             transcribe.transcribe(argparse.Namespace(**vars(args), video=video, output=output))
+            succeeded += 1
+        except KeyboardInterrupt:
+            print("批次已中断，已提交的远程作业可能仍在运行" if args.backend == "spark"
+                  else "批次已中断", file=sys.stderr)
+            return 130
         except Exception as exc:
             print(f"错误：{exc}", file=sys.stderr)
             failed.append(video)
+            if args.backend == "spark":
+                break
 
-    print(f"完成：成功 {len(videos) - skipped - len(failed)}，跳过 {skipped}，失败 {len(failed)}")
+    remaining = len(videos) - succeeded - skipped - len(failed)
+    print(f"完成：成功 {succeeded}，跳过 {skipped}，失败 {len(failed)}，未处理 {remaining}")
     if failed:
         for path in failed:
             print(f"失败：{path}", file=sys.stderr)

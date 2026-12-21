@@ -72,6 +72,24 @@
       "prompt": "批量给这几场圆桌加说话人标签，只能用 Qwen，分段失败要告诉我。",
       "expected_output": "使用 batch_transcribe.py 加 -l zh --engine qwen --diarize。逐文件核对标签，分段失败返回非零，不回退 Whisper，不猜姓名或跨片合并编号。",
       "files": []
+    },
+    {
+      "id": 13,
+      "prompt": "这段中文访谈可以发给已配置的 Spark，帮我标上说话人，本机没有显卡。",
+      "expected_output": "先用 spark_client.py check，只在服务允许时用 --backend spark -l zh --diarize。只传 WAV，记录作业号，核对带标签的 SRT，不安装本地模型或改节点配置。",
+      "files": []
+    },
+    {
+      "id": 14,
+      "prompt": "上次 Spark 的访谈作业 job_123 断线了，原视频在这里，帮我拿回带说话人的字幕，别再上传。",
+      "expected_output": "用原媒体加 --backend spark -l zh --diarize --resume-job job_123 续取，核对输入和结果摘要。过期或校验失败时保留已有文件，不重新提交。",
+      "files": []
+    },
+    {
+      "id": 15,
+      "prompt": "我配过 Spark，但这次会议录音只能在本机转写。",
+      "expected_output": "使用默认 local 或 --backend local，不探测远程服务、不发送任何媒体。本机出错时不自动切换到 Spark。",
+      "files": []
     }
   ]
 }

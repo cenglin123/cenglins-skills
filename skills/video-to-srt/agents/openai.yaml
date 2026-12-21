@@ -1,13 +1,13 @@
 interface:
   display_name: "Video to SRT"
-  short_description: "中文使用 Qwen3-ASR 对齐 SRT 字幕，Whisper 备用，支持批量和说话人标注"
+  short_description: "中文默认本机 Qwen，Whisper 备用，支持说话人标注和可选 Spark 远程转写"
   default_prompt: "将视频转换为 SRT 字幕，按需区分说话人并校对"
 
 tools:
   - type: function
     function:
       name: transcribe_video_to_srt
-      description: "将本地媒体转写为 SRT，中文优先 Qwen3-ASR，Whisper 备用，可标注说话人"
+      description: "将媒体转写为 SRT，默认本机，用户明确指定时可向 Spark 服务发送音频"
       parameters:
         type: object
         properties:
@@ -20,6 +20,20 @@ tools:
           language:
             type: string
             description: "语言代码（如 zh/en/fr），未指定或传入 auto 时由模型自动检测（可选）"
+          backend:
+            type: string
+            enum: [local, spark]
+            description: "默认 local。用户明确授权远程转写时才选 spark，同时指定 language 为 zh"
+          resume_job:
+            type: string
+            description: "已知 Spark 作业号时配合原媒体和相同说话人选项续取，不上传，与 request_id 互斥"
+          request_id:
+            type: string
+            description: "可选的 Spark 提交键，默认由音频和参数生成，仅明确要求重新推理时换键"
+          spark_timeout:
+            type: integer
+            minimum: 1
+            description: "Spark 每项等待秒数，默认 1800，超时不自动取消"
           engine:
             type: string
             enum: [auto, qwen, whisper]
@@ -32,7 +46,7 @@ tools:
             description: "运行设备（可选，默认 auto 自动选择，可填 cuda/cpu）"
           diarize:
             type: boolean
-            description: "用本地 Nemotron 3 标注匿名说话人，默认 false"
+            description: "用 Nemotron 3 标注匿名说话人，默认 false"
           force:
             type: boolean
             description: "是否强制覆盖已存在的输出文件（可选，默认 false）"
@@ -50,9 +64,14 @@ invocation:
   script: "scripts/transcribe.py"
   interpreter: "python"
   args:
+    - "--agent-template"
     - "${video}"
     - "--output=${output}"
     - "--language=${language}"
+    - "--backend=${backend}"
+    - "--resume-job=${resume_job}"
+    - "--request-id=${request_id}"
+    - "--spark-timeout=${spark_timeout}"
     - "--engine=${engine}"
     - "--model=${model}"
     - "--device=${device}"

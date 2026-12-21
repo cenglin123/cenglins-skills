@@ -2,7 +2,7 @@
 name: video-to-srt
 description: >-
   还原 B 站/YouTube 等平台分享短链并下载视频，中文默认使用 Qwen3-ASR 转写并对齐 SRT 字幕
-  （Whisper 备用），可用 Nemotron 3 在本地做说话人分离和访谈、圆桌的发言标注，支持批量、
+  （Whisper 备用），支持 Nemotron 3 说话人标注、显式选用 Spark 远程转写、批量处理、
   GPU/CPU 自动选择、环境自动发现、多模型交叉验证、本地多模型
   集成校对、Agent 校对、高可信双语字幕，并按需导出纯文本。遇到视频转字幕、语音
   转录、B 站或 URL 视频下载、b23.tv/BV 链接还原、批量转写、字幕校对或修正、
@@ -17,9 +17,9 @@ compatibility: Python 3.10+；ffmpeg/ffprobe；推荐 uv 与 Python 3.11；Qwen 
 
 ## 准备环境
 
-将本技能目录记为 `<SKILL_DIR>`。使用 Python 3.10+，在 PATH 中准备 ffmpeg 与 ffprobe。Windows 先设置 `$env:PYTHONUTF8 = '1'`。脚本和模型在本地运行，转写不上传音频。
+将本技能目录记为 `<SKILL_DIR>`。使用 Python 3.10+，在 PATH 中准备 ffmpeg 与 ffprobe。Windows 先设置 `$env:PYTHONUTF8 = '1'`。默认使用本机，不上传音频。用户明确要求通过指定的 Spark 服务转写时，直接按下面的远程步骤操作，跳过本机模型准备。不要因为已配置地址、本机缺少显卡或转写失败而自行改用远程服务。
 
-### 转写环境
+### 本机转写环境
 
 - 中文长视频和中文为主的中英混说使用 `-l zh`。默认 `--engine auto` 在 NVIDIA CUDA 上优先运行 Qwen3-ASR-1.7B 和 Qwen3-ForcedAligner-0.6B。ffmpeg 流式解码为 16 kHz 单声道，通常在 36–45 秒内按低能量点切块，按显存分批，再依字词对齐结果、停顿和标点断句。需要标明谁在说话时加 `--diarize`，由单独的说话人模型给字词分配匿名编号。
 - 首次运行优先用 uv 创建 Python 3.11 独立环境。没有 uv 时尝试当前 Python 的 venv 与 pip。环境、缓存和模型默认外置于 `~/.video-to-srt/`。Qwen 两份模型权重合计约 6.5 GB，另需 PyTorch 等依赖。首次下载需联网，预装后可设 `HF_HUB_OFFLINE=1` 跳过依赖安装及模型下载，也识别 true、on 和 yes。仅自动修复技能管理的环境，不修改用户提供的解释器。受管解释器无法启动或需用 pip 重建 Qwen 或说话人环境时，在同级 .broken-* 目录保留原环境。
@@ -57,7 +57,7 @@ python "<SKILL_DIR>\scripts\download.py" <url1> <url2>
 - **B 站**：`-f "bv*+ba/b"` 合流 mp4；免费清晰度一般到 720P，转录够用即可。
 - **YouTube**：自动加 `--js-runtimes node --extractor-args "youtube:player_client=android"`（默认 web/ios/tv 客户端常返回 403 或缺格式），`-f 18`（360p 合流）。需要本机装有 Node.js。
 
-## 生成字幕
+## 本机生成字幕
 
 单文件：
 
@@ -82,6 +82,29 @@ python "<SKILL_DIR>\scripts\transcribe.py" <media-file> -l zh --engine whisper -
 - `-m/--model`、`--compute-type`、`--beam-size`、`--no-vad` 是 Whisper 专用参数，任一传入会使自动模式选择 Whisper。中文默认调用省略这些选项。
 - 批量递归处理视频和音频（含 m4a），跳过已有 SRT。同目录同名不同扩展名会保留原扩展名，例如 `talk.mp4.srt` 和 `talk.m4a.srt`。仅在用户要求重跑时使用 `--force`。校验完成后发布完整 SRT，失败保留原文件。
 
+## 使用 Spark 远程转写
+
+确认本次媒体获准发往指定服务。下载和链接还原仍在本机完成。远程转写客户端只需 Python 标准库和 ffmpeg，无需在本机安装 CUDA、PyTorch 或模型。仅支持中文 Qwen、字词对齐、批大小 1。需要区分说话人时加 `--diarize`。
+
+1. 由用户或维护方预先配置 `VIDEO_TO_SRT_SPARK_URL`。只用已核验的 HTTPS 服务根地址或已建立 SSH 隧道的本地回环 HTTP。使用环境变量 `VIDEO_TO_SRT_SPARK_TOKEN` 或仅当前用户可读的 `~/.video-to-srt/spark.token`，前者优先。Windows 检查文件所有者与读取权限，POSIX 使用 0600。无法收紧权限时使用环境变量。不要在对话、命令行、日志或技能目录中粘贴令牌。
+2. 先检查服务，再按需执行一条转写命令。检查不提交媒体。命令会再检查接口版本、接单状态、功能和限制，仅上传第一路音频转出的 16 kHz 单声道 PCM WAV，不发送视频、原文件名、路径、链接或 Cookie。
+
+```powershell
+python "<SKILL_DIR>\scripts\spark_client.py" check
+python "<SKILL_DIR>\scripts\transcribe.py" "访谈.mp4" --backend spark -l zh --diarize
+python "<SKILL_DIR>\scripts\batch_transcribe.py" "Videos" --backend spark -l zh
+```
+
+3. 保存请求键和作业号。批量按文件串行，出错即停。每个文件默认等待 1800 秒，可设 `--spark-timeout`。超时或断网时作业可能继续运行。已知作业号时用原媒体和相同说话人选项续取，只在本机核对音频，不再上传。
+
+```powershell
+python "<SKILL_DIR>\scripts\spark_client.py" status <job_id>
+python "<SKILL_DIR>\scripts\transcribe.py" "访谈.mp4" --backend spark -l zh --diarize --resume-job <job_id>
+```
+
+4. 提交回执丢失时用原媒体与参数沿用同一键。单文件可指定 `--request-id <key>`，仅在明确要求重新推理时换键。`--force` 只允许覆盖本机字幕。仅在用户要求取消时运行 `spark_client.py cancel <job_id>`，再用 `status` 确认终态。
+5. 只有作业、媒体、引擎、说话人模式、进程退出、输入删除、结果摘要和字幕结构都通过核验才发布。成功日志为 `SRT 已保存 [spark/qwen]`。遇到停单、限额、版本不符、超限或结果异常时说明原因，保留已有文件，不自动改用其他引擎或服务，不操作节点和生产服务。
+
 ## 区分说话人
 
 用户要区分发言人、给采访或圆桌标注说话人、输出分角色对话稿时，在单文件或批量命令上加 `--diarize`。普通字幕省略此选项。已有纯文本字幕不足以分辨声音，需从原音频或视频转写。使用独立文件保留普通字幕。
@@ -92,7 +115,7 @@ python "<SKILL_DIR>\scripts\batch_transcribe.py" "Videos" -l zh --diarize
 ```
 
 - 默认生成 `访谈.speakers.srt`，单文件可用 `-o` 另行指定。批量遇到同名不同格式时保留扩展名。导出 TXT 时保留发言前缀。
-- 首次启用时在 `~/.video-to-srt/diar-venv` 自动准备独立环境，下载 [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) 权重约 397 MB，另需 PyTorch 等依赖。先按整段录音跟踪至多 8 名说话人，再运行转写。长音频的特征占用随时长增长。自动选择可用 CUDA 或 CPU。
+- 本机首次启用时在 `~/.video-to-srt/diar-venv` 自动准备独立环境，下载 [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) 权重约 397 MB，另需 PyTorch 等依赖。先按整段录音跟踪至多 8 名说话人，再运行转写。长音频的特征占用随时长增长。本机自动选择可用 CUDA 或 CPU。使用 Spark 时由服务端加载模型。
 - Qwen 根据字词时间和发声区间拆分换人。Whisper 按整条字幕标主要发言人，可能合并短插话。要求严格使用 Qwen 时加 `--engine qwen`。分段失败时停止并报告原因，不以无标签文件充当结果。
 - `【说话人1】` 等编号限同一文件使用，跨文件不可直接对应。持续同时发声时可能标 `【说话人2·重叠】`，证据不足时可能标 `【未确定】`。标签用于定位发言，不确认真实姓名，不能导出分离音轨或保证还原每一句抢话。核对长片前、中、后的编号一致性，抽听短答、重叠和未确定处，再报告实际效果。
 
@@ -196,4 +219,5 @@ python "<SKILL_DIR>\scripts\srt_to_txt.py" <subtitle.srt>
 python -B "<SKILL_DIR>\scripts\self_test.py"
 python -B "<SKILL_DIR>\scripts\test_asr.py"
 python -B "<SKILL_DIR>\scripts\test_diarization.py"
+python -B "<SKILL_DIR>\scripts\test_spark.py"
 ```
