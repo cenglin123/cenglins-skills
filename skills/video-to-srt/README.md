@@ -43,7 +43,9 @@ python scripts/batch_transcribe.py "Videos" --backend spark -l zh
 - `check` 只读能力信息。转写时先核验版本、接单状态及上限，再提取第一路音频，仅提交去除元数据的 16 kHz 单声道 16 位 PCM WAV。服务端使用 Qwen 和强制对齐，按需加说话人标注。批量串行，遇错停止。远程失败不触发本地模型。
 - 每个文件默认等待 1800 秒，可用 `--spark-timeout` 调整。超时不代表已取消。用 `python scripts/spark_client.py status <job_id>` 查询，需取消时使用 `cancel <job_id>` 后再查询。用原单文件命令加 `--resume-job <job_id>` 核对并下载，不再上传。请保留原媒体、说话人选项和相同的 ffmpeg 环境。
 - 无作业号时重复同一命令会沿用基于 WAV 和参数生成的请求键。仅在确需重新推理时指定新的 `--request-id`（1–64 个英文字母、数字、短横线或下划线）。不能与续取合用。`--force` 只影响本地输出。
-- 发布前校验作业、输入和结果摘要、实际引擎、说话人模式、进程退出和输入删除确认，再核对字幕编号、时长和标签。失败保留已有文件。运行 `python -B scripts/test_spark.py` 可用合成音频和本机回环服务自测，无需真实凭据或 GPU。
+- 下载前核对作业、输入摘要、实际引擎、说话人模式、作业清理和输入删除。常驻服务的 `tree_empty` 仅确认本次作业已清理，模型可能继续驻留。
+- 新提交和续取都会检查完成状态中的 `verified`。任一次能力查询含 `service_mode` 或服务名为 `spark-resident-asr-control-plane` 时，必须返回布尔值 `true`。旧版 v1 缺少该字段时会提示并继续其余检查。所有服务返回的 `false`、`1`、`"true"` 或 `null` 都会在下载前被拒绝。
+- 下载后核对结果摘要、字幕编号、时长和标签。即使指定 `--force`，核验失败也保留原文件。运行 `python -B scripts/test_spark.py` 可用合成音频和本机回环服务自测，无需真实凭据或 GPU。
 
 ## 说话人标注
 

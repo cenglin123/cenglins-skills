@@ -120,7 +120,7 @@ class SparkTests(unittest.TestCase):
         self.result = "1\n00:00:00,000 --> 00:00:01,000\n测试。\n".encode()
         self.submit_code = 202
         self.receipt = dict(job_id="test-1", state="queued", probe_ms=2.0)
-        self.job = dict(job_id="test-1", state="done", engine_used="qwen", diarize=False,
+        self.job = dict(job_id="test-1", state="done", engine_used="qwen", diarize=False, verified=True,
                         tree_empty=True, input_deleted=True, result_sha256=digest(self.result))
 
     def test_local_default_and_invalid_options(self):
@@ -180,6 +180,50 @@ class SparkTests(unittest.TestCase):
                 transcribe.transcribe(cli(self.media, "--force"))
             self.assertEqual(out.read_bytes(), b"original")
         self.assertFalse(list(self.root.glob(".video-to-srt-*")))
+
+    def test_unverified_results_never_download_or_replace(self):
+        out = self.media.with_suffix(".srt")
+        out.write_bytes(b"original")
+        for caps in ({}, {"service_mode": "resident-controlled"}):
+            for value in (False, "true", 1, None, [], {}):
+                with self.subTest(caps=caps, value=value), patch.dict(self.caps, caps), patch.dict(self.job, verified=value):
+                    with self.assertRaisesRegex(spark.SparkError, "verified"):
+                        transcribe.transcribe(cli(self.media, "--force"))
+                    self.assertEqual(out.read_bytes(), b"original")
+        self.assertFalse(any(path.endswith("/result") for _, path, _ in self.calls))
+        self.assertFalse(list(self.root.glob(".video-to-srt-*")))
+
+    def test_verified_required_on_submit_and_resume_for_resident(self):
+        self.caps["service_mode"] = "resident-controlled"
+        out = transcribe.transcribe(cli(self.media))
+        self.assertEqual(out.read_bytes(), self.result)
+        out.write_bytes(b"keep")
+        del self.job["verified"]
+        for opts in ((), ("--resume-job", "test-1")):
+            self.calls.clear()
+            with self.subTest(opts=opts), self.assertRaisesRegex(spark.SparkError, "verified"):
+                transcribe.transcribe(cli(self.media, "--force", *opts))
+            self.assertEqual(out.read_bytes(), b"keep")
+            self.assertFalse(any(path.endswith("/result") for _, path, _ in self.calls))
+            self.assertEqual(sum(m == "POST" for m, _, _ in self.calls), int(not opts))
+
+    def test_legacy_v1_compatibility_and_changing_capabilities(self):
+        del self.job["verified"]
+        with patch.object(sys, "stderr", io.StringIO()) as log:
+            out = transcribe.transcribe(cli(self.media))
+        self.assertIn("旧版 v1 未提供 verified", log.getvalue())
+        self.assertEqual(out.read_bytes(), self.result)
+        self.calls.clear()
+        for marker in ({"service_mode": "resident-controlled"}, {"service": "spark-resident-asr-control-plane"},
+                       {"service_mode": None}):
+            for first, last in ((marker, {}), ({}, marker)):
+                client = spark.Client()
+                with patch.dict(self.caps, first):
+                    client.capabilities()
+                with self.subTest(first=first, last=last), patch.dict(self.caps, last):
+                    with self.assertRaisesRegex(spark.SparkError, "verified"):
+                        client.wait_result("test-1", self.job["audio_sha256"], False)
+        self.assertFalse(any(path.endswith("/result") for _, path, _ in self.calls))
 
     def test_no_redirect_or_error_echo(self):
         for code in (302, 401, 403, 409, 410, 413, 415, 429, 503):

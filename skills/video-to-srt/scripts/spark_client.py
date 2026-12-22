@@ -127,6 +127,7 @@ class Client:
         self.url = endpoint(os.environ.get("VIDEO_TO_SRT_SPARK_URL", ""))
         self.token = read_token()
         self.deadline = time.monotonic() + timeout
+        self._requires_verified = False
 
     def remaining(self):
         seconds = self.deadline - time.monotonic()
@@ -205,6 +206,9 @@ class Client:
                 or not isinstance(obj.get("device"), str) or not isinstance(obj.get("config_errors"), list)
                 or not isinstance(obj.get("engine_allowed"), list)):
             raise SparkError("服务能力字段不完整")
+        # A later capability response cannot downgrade a resident job to legacy v1.
+        if "service_mode" in obj or obj.get("service") == "spark-resident-asr-control-plane":
+            self._requires_verified = True
         if submit and (not obj["accepting"] or obj["maintenance"] or obj["latched"] or obj["config_errors"]):
             raise SparkError("Spark 未开放接单，请联系维护方")
         # Previously completed jobs and cancellations must remain accessible during maintenance.
@@ -230,9 +234,14 @@ class Client:
                 or job.get("audio_sha256") != audio_hash):
             raise SparkError("作业输入、引擎或说话人模式不匹配")
         if job.get("tree_empty") is not True or job.get("input_deleted") is not True:
-            raise SparkError("未确认后端退出及输入删除，停止取回")
+            raise SparkError("未确认作业清理及输入删除，停止取回")
         if self.capabilities()["latched"]:
             raise SparkError("服务已保护停单，暂不发布字幕")
+        if self._requires_verified or "verified" in job:
+            if job.get("verified") is not True:
+                raise SparkError("作业未通过验证，verified 必须为布尔值 true，停止取回")
+        else:
+            print("旧版 v1 未提供 verified，继续核对其余校验项", file=sys.stderr)
         result = self.request("GET", f"/jobs/{job_id}/result", result=True)
         if hashlib.sha256(result).hexdigest() != job.get("result_sha256"):
             raise SparkError("字幕摘要校验失败")
